@@ -281,15 +281,57 @@ async function createWindow() {
 
   await mainWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(SPLASH_HTML)}`);
 
+const AUTH_ALLOWED_HOSTS = new Set([
+  "playme-social.firebaseapp.com",
+  "playme-social.web.app",
+  "accounts.google.com",
+  "apis.google.com",
+  "accounts.youtube.com",
+  "myaccount.google.com",
+  "oauth2.googleapis.com",
+]);
+
+function isAuthPopupUrl(rawUrl) {
+  if (!rawUrl || rawUrl === "about:blank") return true;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "https:") return false;
+    return AUTH_ALLOWED_HOSTS.has(parsed.hostname) || parsed.hostname.endsWith(".google.com");
+  } catch {
+    return false;
+  }
+}
+
   try {
     serverPort = await getFreePort(3001);
-    const serverUrl = `http://127.0.0.1:${serverPort}`;
+    const serverUrl = `http://localhost:${serverPort}`;
+    const healthUrl = `http://127.0.0.1:${serverPort}`;
 
     buildAppMenu(serverUrl);
 
     mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-      if (url.startsWith(serverUrl)) {
+      if (url.startsWith(serverUrl) || url.startsWith(healthUrl)) {
         return { action: "allow" };
+      }
+      // Allow Firebase Auth / Google OAuth popup windows inside Electron so window.opener stays intact
+      if (isAuthPopupUrl(url)) {
+        return {
+          action: "allow",
+          overrideBrowserWindowOptions: {
+            width: 520,
+            height: 680,
+            parent: mainWindow || undefined,
+            autoHideMenuBar: true,
+            title: "Sign in to PlayMe",
+            backgroundColor: "#090814",
+            icon: iconPath,
+            webPreferences: {
+              contextIsolation: true,
+              nodeIntegration: false,
+              sandbox: true,
+            },
+          },
+        };
       }
       if (/^https?:\/\//i.test(url)) {
         shell.openExternal(url);
@@ -297,15 +339,28 @@ async function createWindow() {
       return { action: "deny" };
     });
 
+    // Ensure Google OAuth popup uses a standard Chromium user-agent without "Electron/..."
+    mainWindow.webContents.on("did-create-window", (popupWindow) => {
+      const chromeVer = process.versions.chrome || "130.0.0.0";
+      const standardUa = `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chromeVer} Safari/537.36`;
+      popupWindow.webContents.setUserAgent(standardUa);
+    });
+
     mainWindow.webContents.on("will-navigate", (event, url) => {
-      if (!url.startsWith(serverUrl) && !url.startsWith("data:") && /^https?:\/\//i.test(url)) {
+      if (
+        !url.startsWith(serverUrl) &&
+        !url.startsWith(healthUrl) &&
+        !url.startsWith("data:") &&
+        !isAuthPopupUrl(url) &&
+        /^https?:\/\//i.test(url)
+      ) {
         event.preventDefault();
         shell.openExternal(url);
       }
     });
 
     serverProcess = startBackendServer(serverPort);
-    await waitForServer(serverUrl);
+    await waitForServer(healthUrl);
 
     if (mainWindow && !mainWindow.isDestroyed()) {
       await mainWindow.loadURL(serverUrl);

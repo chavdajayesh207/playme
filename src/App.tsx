@@ -8,6 +8,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { CheckCircle2, AlertCircle } from 'lucide-react';
 import { AudioPlayerProvider, useAudioPlayer } from './components/AudioPlayerContext';
 import { AuthProvider, useAuth } from './components/AuthContext';
+import { SocialProvider } from './components/social/SocialContext';
 import { MavFarmView } from './components/MavFarmView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 
@@ -128,9 +129,11 @@ export default function App() {
     <ErrorBoundary>
       <AuthProvider>
         <AudioPlayerProvider>
-          <ErrorBoundary>
-            <MainAppContent />
-          </ErrorBoundary>
+          <SocialProvider>
+            <ErrorBoundary>
+              <MainAppContent />
+            </ErrorBoundary>
+          </SocialProvider>
         </AudioPlayerProvider>
       </AuthProvider>
     </ErrorBoundary>

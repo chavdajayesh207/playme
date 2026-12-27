@@ -33,6 +33,7 @@ export interface UserRecord {
   favorites?: string[];
   history?: any[];
   followedArtists?: string[];
+  playlists?: any[];
   sessions?: SessionRecord[];
 }
 
@@ -82,6 +83,10 @@ class UserDb {
 
   public findById(id: string): UserRecord | null {
     return this.users[id] || null;
+  }
+
+  public getAllUsers(): UserRecord[] {
+    return Object.values(this.users);
   }
 
   public findByResetToken(token: string): UserRecord | null {

@@ -23,7 +23,7 @@ export const ListeningRoomModal: React.FC<ListeningRoomModalProps> = ({ room, on
   const reactionCounter = React.useRef(0);
 
   const host = getUserById(room.hostId);
-  const isHost = room.hostId === 'me';
+  const isHost = !!(me && room.hostId === me.id);
 
   const handleReact = (emoji: string) => {
     const id = ++reactionCounter.current;

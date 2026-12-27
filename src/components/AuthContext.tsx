@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { playmeDb } from '../lib/db';
-import { signInWithPopup } from 'firebase/auth';
+import { signInWithPopup, onAuthStateChanged, signOut } from 'firebase/auth';
 import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
 import { firebaseAuth, googleProvider, db, storage } from '../lib/firebase';
@@ -96,6 +96,35 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   useEffect(() => {
+    const exchangeFirebaseToken = async (fbUser: any) => {
+      try {
+        const idToken = await fbUser.getIdToken();
+        const res = await fetch('/api/auth/google-signin', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            idToken,
+            uid: fbUser.uid,
+            email: fbUser.email,
+            displayName: fbUser.displayName,
+            photoURL: fbUser.photoURL,
+          })
+        });
+        if (res.ok) {
+          const data = await res.json();
+          const profile = formatUserProfile({ ...data.user, provider: 'google' });
+          localStorage.setItem('playme_auth_token', data.token);
+          window.dispatchEvent(new Event('playme-auth-token-updated'));
+          setUser(profile);
+          await syncProfileToLocalDB(profile);
+          return true;
+        }
+      } catch (err) {
+        console.warn('[Auth] Firebase token exchange failed:', err);
+      }
+      return false;
+    };
+
     const initSession = async () => {
       const token = localStorage.getItem('playme_auth_token');
       if (!token) {
@@ -128,6 +157,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
 
     initSession();
+
+    // Auto-issue a server JWT when a user already has an active Firebase Google session without playme_auth_token
+    const unsubFb = onAuthStateChanged(firebaseAuth, async (fbUser) => {
+      if (fbUser && !localStorage.getItem('playme_auth_token')) {
+        await exchangeFirebaseToken(fbUser);
+      }
+    });
+
+    return () => unsubFb();
   }, []);
 
   const loginWithEmail = async (email: string, pass: string): Promise<UserProfile> => {
@@ -164,10 +202,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       // Try to register/login via backend with Google credentials
       let profile: UserProfile;
       try {
+        const idToken = await fbUser.getIdToken();
         const res = await fetch('/api/auth/google-signin', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
+            idToken,
             uid: fbUser.uid,
             email: fbUser.email,
             displayName: fbUser.displayName,
@@ -178,6 +218,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (res.ok) {
           profile = formatUserProfile({ ...data.user, provider: 'google' });
           localStorage.setItem('playme_auth_token', data.token);
+          window.dispatchEvent(new Event('playme-auth-token-updated'));
         } else {
           // Backend doesn't have google-signin endpoint yet — create local profile
           throw new Error('backend-unavailable');
@@ -261,6 +302,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const logout = async (): Promise<void> => {
     localStorage.removeItem('playme_auth_token');
+    localStorage.removeItem('playme_google_uid');
+    localStorage.removeItem('playme_auth_provider');
+    await signOut(firebaseAuth).catch(() => {});
+    window.dispatchEvent(new Event('playme-auth-token-updated'));
     setUser(null);
   };
 

@@ -20,7 +20,14 @@ export default defineConfig(() => {
         // CRITICAL: Ignore server_data directory to prevent Vite from triggering
         // full page reloads when the Express server writes cache files (api_cache.json,
         // tracks.json, search_limits.json) during YouTube API searches.
-        ignored: ['**/server_data/**', '**/node_modules/**'],
+        ignored: [
+          '**/server_data/**',
+          '**/node_modules/**',
+          '**/release/**',
+          '**/dist/**',
+          '**/build/**',
+          '**/electron/**',
+        ],
       },
     },
   };

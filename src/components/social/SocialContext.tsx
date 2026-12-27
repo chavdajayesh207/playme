@@ -1,560 +1,961 @@
 import React, { createContext, useContext, useState, useCallback, useRef, useEffect } from 'react';
-import {
-  collection, doc, onSnapshot, addDoc, updateDoc, query,
-  where, orderBy, serverTimestamp, setDoc, getDocs, getDoc,
-  Timestamp, limit
-} from 'firebase/firestore';
-import { db } from '../../lib/firebase';
 import { connectSocket, disconnectSocket, getSocket } from '../../lib/socket';
-import type { Chat, Message, SocialUser, FriendRequest, ListeningRoom, SharedTrack, MessageReaction } from './SocialTypes';
+import { useAuth } from '../AuthContext';
+import { useAudioPlayer } from '../AudioPlayerContext';
+import type {
+  Chat,
+  Message,
+  SocialUser,
+  FriendRequest,
+  OutgoingFriendRequest,
+  ListeningRoom,
+  SharedTrack,
+  SharedPlaylist,
+  SharedMusicLink,
+  ContactMatchResult,
+  ContactInviteRecord,
+  SocialNotificationToast,
+} from './SocialTypes';
 
-// ─── The ONE email that gets the demo/owner experience ────────────────────────
-const OWNER_EMAIL = 'chavdajayesh207@gmail.com';
-
-// ─── Mock Data (only shown to the owner account) ──────────────────────────────
-
-const MOCK_ME: SocialUser = {
-  id: 'me',
-  displayName: 'Jayesh',
-  username: 'jayesh',
-  avatarColor: 'from-pink-500 to-purple-600',
-  isOnline: true,
-};
-
-const MOCK_USERS: SocialUser[] = [
-  { id: 'rahul', displayName: 'Rahul', username: 'rahul_music', avatarColor: 'from-blue-500 to-cyan-500', isOnline: true, bio: '🎵 Music is my soul', currentlyPlaying: { title: 'Apna Bana Le', artist: 'Arijit Singh', trackId: '1', coverUrl: 'https://i.ytimg.com/vi/DQ89B2p92II/hqdefault.jpg' } },
-  { id: 'priya', displayName: 'Priya', username: 'priya_vibes', avatarColor: 'from-rose-400 to-pink-500', isOnline: true, bio: 'Late night music lover 🌙', currentlyPlaying: { title: 'Die With A Smile', artist: 'Lady Gaga & Bruno Mars', trackId: '2' } },
-  { id: 'mummy', displayName: 'Mummy', username: 'mummy', avatarColor: 'from-amber-400 to-orange-500', isOnline: false, lastSeen: '2h ago', bio: '❤️ Family first' },
-  { id: 'aman', displayName: 'Aman', username: 'aman_beats', avatarColor: 'from-green-400 to-teal-500', isOnline: true, bio: 'Hip-hop & more', currentlyPlaying: { title: 'Blinding Lights', artist: 'The Weeknd', trackId: '3' } },
-  { id: 'anjali', displayName: 'Anjali', username: 'anjali_melody', avatarColor: 'from-violet-400 to-purple-600', isOnline: false, lastSeen: '45m ago', bio: 'Classical meets Bollywood' },
-];
-
-const MUSIC_LOVERS_GROUP: SocialUser[] = [MOCK_USERS[0], MOCK_USERS[1], MOCK_USERS[3]];
-
-const MOCK_TRACKS: SharedTrack[] = [
-  { id: 't1', title: 'Apna Bana Le', artist: 'Arijit Singh', album: 'Bhediya', coverUrl: 'https://i.ytimg.com/vi/DQ89B2p92II/hqdefault.jpg', duration: 268 },
-  { id: 't2', title: 'Tum Hi Ho', artist: 'Arijit Singh', album: 'Aashiqui 2', coverUrl: 'https://i.ytimg.com/vi/IJq0yyWug1k/hqdefault.jpg', duration: 261 },
-  { id: 't3', title: 'Kesariya', artist: 'Arijit Singh', album: 'Brahmastra', coverUrl: 'https://i.ytimg.com/vi/BddP6PYo2gs/hqdefault.jpg', duration: 268 },
-  { id: 't4', title: 'Blinding Lights', artist: 'The Weeknd', album: 'After Hours', coverUrl: 'https://i.ytimg.com/vi/4NRXx6U8ABQ/hqdefault.jpg', duration: 200 },
-  { id: 't5', title: 'Die With A Smile', artist: 'Lady Gaga & Bruno Mars', album: 'Single', coverUrl: 'https://i.ytimg.com/vi/kPa7bsKwL-c/hqdefault.jpg', duration: 251 },
-];
-
-function makeMsg(id: string, chatId: string, senderId: string, text: string, offsetMins: number, track?: SharedTrack): Message {
-  const d = new Date(Date.now() - offsetMins * 60000);
-  return { id, chatId, senderId, type: track ? 'music' : 'text', text: track ? undefined : text, track, reactions: [], createdAt: d.toISOString(), isRead: true };
+function getAuthToken(): string | null {
+  try {
+    return localStorage.getItem('playme_auth_token');
+  } catch {
+    return null;
+  }
 }
 
-const MOCK_CHATS: Chat[] = [
-  { id: 'dm_rahul', type: 'dm', members: [MOCK_USERS[0]], unreadCount: 2, messages: [makeMsg('m1','dm_rahul','rahul','Bro check this song 🔥',30), makeMsg('m2','dm_rahul','rahul','',28,MOCK_TRACKS[0]), makeMsg('m3','dm_rahul','me','This is 🔥🔥 love it!',25), makeMsg('m4','dm_rahul','rahul','Listen together? 🎧',20), makeMsg('m5','dm_rahul','me','Haan bhai send the room!',18), makeMsg('m6','dm_rahul','rahul','Also check this one',5), makeMsg('m7','dm_rahul','rahul','',2,MOCK_TRACKS[1])] },
-  { id: 'grp_music', type: 'group', name: 'Music Lovers 🎵', members: MUSIC_LOVERS_GROUP, unreadCount: 5, messages: [makeMsg('g1','grp_music','priya','New drop alert 🚨',60), makeMsg('g2','grp_music','priya','',58,MOCK_TRACKS[4]), makeMsg('g3','grp_music','aman','This is actually fire 🔥',55), makeMsg('g4','grp_music','rahul','Agreed 🙌',50), makeMsg('g5','grp_music','me','Playing this on repeat rn 🎧',45), makeMsg('g6','grp_music','aman','Anyone want to do a listening room tonight?',10), makeMsg('g7','grp_music','priya',"Yess! Let's do 11pm",8)] },
-  { id: 'dm_mummy', type: 'dm', members: [MOCK_USERS[2]], unreadCount: 0, messages: [makeMsg('mm1','dm_mummy','mummy','Beta, sun ye gaana bahut achha hai',120), makeMsg('mm2','dm_mummy','mummy','',118,MOCK_TRACKS[1]), makeMsg('mm3','dm_mummy','me','Haan Mummy bahut achha hai ❤️',115), makeMsg('mm4','dm_mummy','mummy','Purane zamane ka hai ye 😊',110)] },
-  { id: 'dm_priya', type: 'dm', members: [MOCK_USERS[1]], unreadCount: 0, messages: [makeMsg('p1','dm_priya','priya','Aaj ka mood kya hai?',200), makeMsg('p2','dm_priya','me','Late night chill vibes 🌙',195), makeMsg('p3','dm_priya','priya','',190,MOCK_TRACKS[4]), makeMsg('p4','dm_priya','me','Perfect choice 💯',185)] },
-  { id: 'dm_aman', type: 'dm', members: [MOCK_USERS[3]], unreadCount: 1, messages: [makeMsg('a1','dm_aman','aman','',15,MOCK_TRACKS[3]), makeMsg('a2','dm_aman','aman','This Weeknd track hits different at night',12)] },
-];
-MOCK_CHATS.forEach(c => { c.lastMessage = c.messages[c.messages.length - 1]; });
+export function withAuthToken(url?: string): string {
+  if (!url) return '';
+  if (!url.startsWith('/api/social/files/')) return url;
+  const token = getAuthToken();
+  if (!token) return url;
+  const sep = url.includes('?') ? '&' : '?';
+  return `${url}${sep}token=${encodeURIComponent(token)}`;
+}
 
-const MOCK_FRIEND_REQUESTS: FriendRequest[] = [
-  { id: 'fr1', from: { id: 'dev1', displayName: 'Dev Kumar', username: 'dev_music', avatarColor: 'from-sky-400 to-blue-600', isOnline: false }, createdAt: new Date(Date.now() - 3600000).toISOString() },
-];
+async function apiFetch<T = any>(path: string, options: RequestInit = {}): Promise<T> {
+  const token = getAuthToken();
+  if (!token) throw new Error('Please sign in to use PlayMe Social');
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${token}`,
+    ...(options.headers as Record<string, string> | undefined),
+  };
+  if (options.body && !(options.body instanceof Blob) && !(options.body instanceof ArrayBuffer) && !headers['Content-Type']) {
+    headers['Content-Type'] = 'application/json';
+  }
+  const res = await fetch(path, { ...options, headers });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `Request failed (${res.status})`);
+  }
+  return data as T;
+}
 
-const MOCK_SUGGESTIONS: SocialUser[] = [
-  { id: 'sug1', displayName: 'Riya Shah', username: 'riya_shah', avatarColor: 'from-fuchsia-400 to-pink-600', isOnline: true, bio: 'Bollywood ❤️', currentlyPlaying: { title: 'Kesariya', artist: 'Arijit Singh', trackId: '3' } },
-  { id: 'sug2', displayName: 'Arjun Patel', username: 'arjun_beats', avatarColor: 'from-emerald-400 to-green-600', isOnline: false, bio: 'Lo-fi & Jazz' },
-  { id: 'sug3', displayName: 'Neha Joshi', username: 'neha_melody', avatarColor: 'from-orange-400 to-red-500', isOnline: true, currentlyPlaying: { title: 'Apna Bana Le', artist: 'Arijit Singh', trackId: '1' } },
-];
+function playNotificationChime() {
+  try {
+    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(660, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(990, ctx.currentTime + 0.11);
+    gain.gain.setValueAtTime(0.06, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.25);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.25);
+  } catch {
+    // ignore autoplay restriction
+  }
+}
 
-// ─── Context Type ──────────────────────────────────────────────────────────────
+function summarizeMessage(msg: Message): string {
+  if (msg.deleted) return 'Message deleted';
+  switch (msg.type) {
+    case 'music': return `🎵 ${msg.track?.title || 'Shared a song'}`;
+    case 'playlist': return `📀 Playlist: ${msg.playlist?.name || 'Shared a playlist'}`;
+    case 'music_link': return `🔗 ${msg.musicLink?.title || 'Music link'}`;
+    case 'image': return msg.text ? `📷 ${msg.text}` : '📷 Photo';
+    case 'video': return msg.text ? `🎬 ${msg.text}` : '🎬 Video';
+    case 'voice': return '🎤 Voice message';
+    case 'audio': return `🎧 ${msg.attachment?.originalName || 'Audio file'}`;
+    case 'document': return `📄 ${msg.attachment?.originalName || 'Document'}`;
+    default: return msg.text || '';
+  }
+}
 
 interface SocialContextType {
-  me: SocialUser;
+  me: SocialUser | null;
+  isAuthenticated: boolean;
+  loading: boolean;
+  error: string | null;
   chats: Chat[];
   contacts: SocialUser[];
   friendRequests: FriendRequest[];
-  suggestions: SocialUser[];
+  outgoingRequests: OutgoingFriendRequest[];
+  discoverable: SocialUser[];
+  invites: ContactInviteRecord[];
+  activeChatId: string | null;
+  setActiveChatId: (chatId: string | null) => void;
   activeRoom: ListeningRoom | null;
-  availableTracks: SharedTrack[];
-  isRealMode: boolean; // true = logged in, false = demo mode
-  isOwner: boolean;    // true = chavdajayesh207@gmail.com
-  sendMessage: (chatId: string, text: string) => void;
-  sendMusicMessage: (chatId: string, track: SharedTrack) => void;
-  addReaction: (chatId: string, messageId: string, emoji: string) => void;
-  markAsRead: (chatId: string) => void;
-  acceptFriendRequest: (requestId: string) => void;
-  declineFriendRequest: (requestId: string) => void;
+  typingUsers: Record<string, Array<{ userId: string; displayName: string }>>;
+  totalUnread: number;
+  notificationsEnabled: boolean;
+  soundEnabled: boolean;
+  setSoundEnabled: (v: boolean) => void;
+  requestNotificationPermission: () => Promise<NotificationPermission | 'unsupported'>;
+  toast: SocialNotificationToast | null;
+  dismissToast: () => void;
+  refreshSocial: () => Promise<void>;
+  sendMessage: (chatId: string, text: string, replyTo?: string) => Promise<void>;
+  sendMusicMessage: (chatId: string, track: SharedTrack, text?: string) => Promise<void>;
+  sendPlaylistMessage: (chatId: string, playlist: SharedPlaylist, text?: string) => Promise<void>;
+  sendMusicLinkMessage: (chatId: string, link: SharedMusicLink, text?: string) => Promise<void>;
+  sendAttachmentMessage: (chatId: string, file: Blob | File, fileName: string, kind?: 'voice', durationSec?: number, caption?: string, replyTo?: string) => Promise<void>;
+  fetchMusicLinkPreview: (url: string) => Promise<SharedMusicLink>;
+  loadOlderMessages: (chatId: string) => Promise<boolean>;
+  searchChatMessages: (chatId: string, q: string) => Promise<Message[]>;
+  addReaction: (chatId: string, messageId: string, emoji: string) => Promise<void>;
+  deleteMessage: (chatId: string, messageId: string) => Promise<void>;
+  markAsRead: (chatId: string) => Promise<void>;
+  togglePinChat: (chatId: string, pinned: boolean) => Promise<void>;
+  toggleMuteChat: (chatId: string, muted: boolean) => Promise<void>;
+  sendTyping: (chatId: string) => void;
+  sendStopTyping: (chatId: string) => void;
+  searchUsers: (query: string) => Promise<SocialUser[]>;
+  sendFriendRequest: (userId: string) => Promise<{ id: string; status: string; autoAccepted?: boolean }>;
+  acceptFriendRequest: (requestId: string) => Promise<void>;
+  declineFriendRequest: (requestId: string) => Promise<void>;
+  removeFriend: (userId: string) => Promise<void>;
+  blockUser: (userId: string) => Promise<void>;
+  matchDeviceContacts: (contacts: Array<{ name?: string; email?: string; phone?: string }>) => Promise<ContactMatchResult>;
+  createContactInvite: (contact: { name?: string; email?: string; phone?: string }) => Promise<{ inviteUrl: string; inviteCode: string }>;
+  createDMChat: (userId: string) => Promise<string>;
+  createGroupChat: (name: string, memberIds: string[]) => Promise<string>;
+  addGroupMembers: (chatId: string, memberIds: string[]) => Promise<void>;
+  leaveGroup: (chatId: string) => Promise<void>;
+  updateMyProfile: (updates: { displayName?: string; username?: string; bio?: string; phoneNumber?: string }) => Promise<void>;
+  uploadMyAvatar: (file: File) => Promise<string>;
+  getUserById: (id: string) => SocialUser | undefined;
   startRoom: (track: SharedTrack) => void;
   joinRoom: (room: ListeningRoom) => void;
   leaveRoom: () => void;
-  getUserById: (id: string) => SocialUser | undefined;
-  sendMusicToChat: (chatId: string, track: SharedTrack) => void;
-  searchUsers: (query: string) => Promise<SocialUser[]>;
-  sendFriendRequest: (userId: string) => Promise<void>;
-  createDMChat: (user: SocialUser) => Promise<string>;
-  typingUsers: Record<string, string[]>; // chatId → list of display names typing
-  sendTyping: (chatId: string) => void;
-  totalUnread: number;
+  openChatRequested: boolean;
+  clearOpenChatRequested: () => void;
+  requestOpenChat: (chatId: string) => void;
 }
 
 const SocialContext = createContext<SocialContextType | null>(null);
 
-// ─── Helper: build SocialUser from Firebase user data ─────────────────────────
-function buildSocialUser(id: string, data: any): SocialUser {
-  return {
-    id,
-    displayName: data.displayName || 'Unknown',
-    username: data.username || id,
-    avatarUrl: data.avatarUrl,
-    avatarColor: data.avatarColor || 'from-pink-500 to-purple-600',
-    email: data.email,
-    isOnline: data.isOnline ?? false,
-    lastSeen: data.lastSeen,
-    bio: data.bio,
-    currentlyPlaying: data.currentlyPlaying,
-  };
-}
+export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { user } = useAuth();
+  const { currentTrack } = useAudioPlayer();
 
-// ─── Provider ─────────────────────────────────────────────────────────────────
-
-interface SocialProviderProps {
-  children: React.ReactNode;
-  firebaseUser?: { uid: string; email?: string | null; displayName?: string | null; photoURL?: string | null } | null;
-}
-
-export const SocialProvider: React.FC<SocialProviderProps> = ({ children, firebaseUser }) => {
-  const isOwner = firebaseUser?.email === OWNER_EMAIL;
-  const isRealMode = !!firebaseUser;
-
-  // ── State ──────────────────────────────────────────────────────────────────
-  const [chats, setChats] = useState<Chat[]>(isOwner ? MOCK_CHATS : []);
-  const [contacts, setContacts] = useState<SocialUser[]>(isOwner ? MOCK_USERS : []);
-  const [friendRequests, setFriendRequests] = useState<FriendRequest[]>(isOwner ? MOCK_FRIEND_REQUESTS : []);
-  const [suggestions] = useState<SocialUser[]>(MOCK_SUGGESTIONS);
+  const [me, setMe] = useState<SocialUser | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [chats, setChats] = useState<Chat[]>([]);
+  const [contacts, setContacts] = useState<SocialUser[]>([]);
+  const [friendRequests, setFriendRequests] = useState<FriendRequest[]>([]);
+  const [outgoingRequests, setOutgoingRequests] = useState<OutgoingFriendRequest[]>([]);
+  const [discoverable, setDiscoverable] = useState<SocialUser[]>([]);
+  const [invites, setInvites] = useState<ContactInviteRecord[]>([]);
+  const [activeChatId, setActiveChatId] = useState<string | null>(null);
+  const [openChatRequested, setOpenChatRequested] = useState(false);
   const [activeRoom, setActiveRoom] = useState<ListeningRoom | null>(null);
-  const [typingUsers, setTypingUsers] = useState<Record<string, string[]>>({});
-  const msgCounter = useRef(1000);
+  const [typingUsers, setTypingUsers] = useState<Record<string, Array<{ userId: string; displayName: string }>>>({});
+  const [toast, setToast] = useState<SocialNotificationToast | null>(null);
+  const [soundEnabled, setSoundEnabled] = useState(() => {
+    try { return localStorage.getItem('playme_social_sound') !== '0'; } catch { return true; }
+  });
+  const [notificationsEnabled, setNotificationsEnabled] = useState(
+    () => typeof Notification !== 'undefined' && Notification.permission === 'granted'
+  );
 
-  // Me user object
-  const me: SocialUser = firebaseUser ? {
-    id: firebaseUser.uid,
-    displayName: firebaseUser.displayName || 'You',
-    username: firebaseUser.email?.split('@')[0] || 'user',
-    avatarUrl: firebaseUser.photoURL || undefined,
-    avatarColor: 'from-pink-500 to-purple-600',
-    isOnline: true,
-  } : MOCK_ME;
+  const activeChatIdRef = useRef<string | null>(null);
+  const toastTimerRef = useRef<any>(null);
+  const typingTimersRef = useRef<Map<string, any>>(new Map());
+  const soundEnabledRef = useRef(soundEnabled);
+  const meRef = useRef<SocialUser | null>(null);
 
-  // ── Total unread count ──────────────────────────────────────────────────────
+  useEffect(() => { activeChatIdRef.current = activeChatId; }, [activeChatId]);
+  useEffect(() => {
+    soundEnabledRef.current = soundEnabled;
+    try { localStorage.setItem('playme_social_sound', soundEnabled ? '1' : '0'); } catch {}
+  }, [soundEnabled]);
+  useEffect(() => { meRef.current = me; }, [me]);
+
+  const [tokenVersion, setTokenVersion] = useState(0);
+  useEffect(() => {
+    const onTokenUpdate = () => setTokenVersion((v) => v + 1);
+    window.addEventListener('playme-auth-token-updated', onTokenUpdate);
+    window.addEventListener('storage', onTokenUpdate);
+    return () => {
+      window.removeEventListener('playme-auth-token-updated', onTokenUpdate);
+      window.removeEventListener('storage', onTokenUpdate);
+    };
+  }, []);
+
+  const token = user ? getAuthToken() : null;
+  const isAuthenticated = !!(user && token);
+  void tokenVersion;
+
+  const showToast = useCallback((t: Omit<SocialNotificationToast, 'id'>) => {
+    const id = `toast_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    setToast({ ...t, id });
+    clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToast(null), 4800);
+  }, []);
+
+  const dismissToast = useCallback(() => {
+    clearTimeout(toastTimerRef.current);
+    setToast(null);
+  }, []);
+
+  const requestOpenChat = useCallback((chatId: string) => {
+    setActiveChatId(chatId);
+    setOpenChatRequested(true);
+  }, []);
+
+  const clearOpenChatRequested = useCallback(() => setOpenChatRequested(false), []);
+
+  const requestNotificationPermission = useCallback(async (): Promise<NotificationPermission | 'unsupported'> => {
+    if (typeof Notification === 'undefined') return 'unsupported';
+    const perm = await Notification.requestPermission();
+    setNotificationsEnabled(perm === 'granted');
+    return perm;
+  }, []);
+
+  const refreshSocial = useCallback(async () => {
+    if (!getAuthToken()) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await apiFetch('/api/social/bootstrap');
+      setMe(data.me);
+      setChats(data.chats || []);
+      setContacts(data.friends || []);
+      setFriendRequests(data.incomingRequests || []);
+      setOutgoingRequests(data.outgoingRequests || []);
+      setDiscoverable(data.discoverable || []);
+      setInvites(data.invites || []);
+    } catch (err: any) {
+      setError(err.message || 'Failed to load social data');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  // Load real data on auth change
+  useEffect(() => {
+    if (!isAuthenticated) {
+      setMe(null);
+      setChats([]);
+      setContacts([]);
+      setFriendRequests([]);
+      setOutgoingRequests([]);
+      setDiscoverable([]);
+      setInvites([]);
+      setActiveChatId(null);
+      disconnectSocket();
+      return;
+    }
+    refreshSocial();
+  }, [isAuthenticated, user?.uid, refreshSocial]);
+
+  // Connect authenticated Socket.IO
+  useEffect(() => {
+    if (!isAuthenticated || !token) return;
+    const socket = connectSocket(token);
+
+    const onNewMessage = ({ chatId, message, sender }: { chatId: string; message: Message; sender?: SocialUser }) => {
+      const myId = meRef.current?.id || user?.uid;
+      const isMine = message.senderId === myId;
+      const isViewing = activeChatIdRef.current === chatId && document.visibilityState === 'visible';
+
+      let chatFound = false;
+      let isMuted = false;
+
+      setChats((prev) => {
+        const idx = prev.findIndex((c) => c.id === chatId);
+        if (idx === -1) return prev;
+        chatFound = true;
+        const target = prev[idx];
+        isMuted = !!target.isMuted;
+        if (target.messages.some((m) => m.id === message.id)) return prev;
+        const updated: Chat = {
+          ...target,
+          messages: [...target.messages, message],
+          lastMessage: message,
+          unreadCount: isMine || isViewing ? 0 : (target.unreadCount || 0) + 1,
+          updatedAt: message.createdAt,
+        };
+        const rest = prev.filter((_, i) => i !== idx);
+        return [updated, ...rest].sort((a, b) => Number(!!b.isPinned) - Number(!!a.isPinned));
+      });
+
+      if (!chatFound) {
+        refreshSocial();
+      }
+
+      if (!isMine && message.type !== 'system') {
+        if (isViewing) {
+          socket.emit('mark_read', { chatId });
+        } else if (!isMuted) {
+          const preview = summarizeMessage(message);
+          const senderName = sender?.displayName || 'New message';
+          showToast({
+            chatId,
+            title: senderName,
+            body: preview,
+            avatarUrl: sender?.avatarUrl,
+            avatarColor: sender?.avatarColor,
+            kind: 'message',
+          });
+          if (soundEnabledRef.current) playNotificationChime();
+          if (typeof Notification !== 'undefined' && Notification.permission === 'granted' && document.hidden) {
+            try {
+              const n = new Notification(`PlayMe · ${senderName}`, { body: preview, icon: '/favicon.svg' });
+              n.onclick = () => {
+                window.focus();
+                requestOpenChat(chatId);
+                n.close();
+              };
+            } catch {}
+          }
+        }
+      }
+    };
+
+    const onChatCreatedOrUpdated = ({ chat }: { chat: Chat }) => {
+      setChats((prev) => {
+        const exists = prev.some((c) => c.id === chat.id);
+        if (exists) return prev.map((c) => (c.id === chat.id ? chat : c));
+        return [chat, ...prev];
+      });
+    };
+
+    const onTyping = ({ chatId, userId, displayName }: { chatId: string; userId: string; displayName: string }) => {
+      const key = `${chatId}:${userId}`;
+      clearTimeout(typingTimersRef.current.get(key));
+      setTypingUsers((prev) => {
+        const list = prev[chatId] || [];
+        if (list.some((t) => t.userId === userId)) return prev;
+        return { ...prev, [chatId]: [...list, { userId, displayName }] };
+      });
+      typingTimersRef.current.set(
+        key,
+        setTimeout(() => {
+          setTypingUsers((prev) => ({
+            ...prev,
+            [chatId]: (prev[chatId] || []).filter((t) => t.userId !== userId),
+          }));
+        }, 3500)
+      );
+    };
+
+    const onStopTyping = ({ chatId, userId }: { chatId: string; userId: string }) => {
+      const key = `${chatId}:${userId}`;
+      clearTimeout(typingTimersRef.current.get(key));
+      setTypingUsers((prev) => ({
+        ...prev,
+        [chatId]: (prev[chatId] || []).filter((t) => t.userId !== userId),
+      }));
+    };
+
+    const onDelivered = ({ chatId, messageIds, recipientId }: { chatId: string; messageIds: string[]; recipientId: string }) => {
+      const idSet = new Set(messageIds);
+      setChats((prev) =>
+        prev.map((c) => {
+          if (c.id !== chatId) return c;
+          return {
+            ...c,
+            messages: c.messages.map((m) => {
+              if (!idSet.has(m.id)) return m;
+              const deliveredTo = Array.from(new Set([...m.deliveredTo, recipientId]));
+              return { ...m, deliveredTo, status: m.status === 'read' ? 'read' : 'delivered' };
+            }),
+          };
+        })
+      );
+    };
+
+    const onRead = ({ chatId, messageIds, readerId }: { chatId: string; messageIds: string[]; readerId: string }) => {
+      const idSet = new Set(messageIds);
+      const myId = meRef.current?.id || user?.uid;
+      setChats((prev) =>
+        prev.map((c) => {
+          if (c.id !== chatId) return c;
+          return {
+            ...c,
+            unreadCount: readerId === myId ? 0 : c.unreadCount,
+            messages: c.messages.map((m) => {
+              if (!idSet.has(m.id)) return m;
+              const readBy = Array.from(new Set([...m.readBy, readerId]));
+              const deliveredTo = Array.from(new Set([...m.deliveredTo, readerId]));
+              return { ...m, deliveredTo, readBy, status: 'read', isRead: true };
+            }),
+          };
+        })
+      );
+    };
+
+    const onReaction = ({ chatId, messageId, reactions }: { chatId: string; messageId: string; reactions: any[] }) => {
+      setChats((prev) =>
+        prev.map((c) =>
+          c.id !== chatId
+            ? c
+            : { ...c, messages: c.messages.map((m) => (m.id === messageId ? { ...m, reactions } : m)) }
+        )
+      );
+    };
+
+    const onDeleted = ({ chatId, messageId }: { chatId: string; messageId: string }) => {
+      setChats((prev) =>
+        prev.map((c) =>
+          c.id !== chatId
+            ? c
+            : {
+                ...c,
+                messages: c.messages.map((m) =>
+                  m.id === messageId
+                    ? { ...m, deleted: true, text: 'This message was deleted', track: undefined, playlist: undefined, musicLink: undefined, attachment: undefined }
+                    : m
+                ),
+              }
+        )
+      );
+    };
+
+    const onPresence = ({ userId, isOnline, lastSeen }: { userId: string; isOnline: boolean; lastSeen?: string }) => {
+      const patchUser = (u: SocialUser) =>
+        u.id === userId ? { ...u, isOnline, lastSeen: lastSeen || u.lastSeen } : u;
+      setContacts((prev) => prev.map(patchUser));
+      setDiscoverable((prev) => prev.map(patchUser));
+      setChats((prev) => prev.map((c) => ({ ...c, members: c.members.map(patchUser) })));
+    };
+
+    const onNowPlaying = ({ userId, currentlyPlaying }: { userId: string; currentlyPlaying: any }) => {
+      const patchUser = (u: SocialUser) => (u.id === userId ? { ...u, currentlyPlaying } : u);
+      setContacts((prev) => prev.map(patchUser));
+      setDiscoverable((prev) => prev.map(patchUser));
+      setChats((prev) => prev.map((c) => ({ ...c, members: c.members.map(patchUser) })));
+    };
+
+    const onFriendRequest = (req: FriendRequest) => {
+      setFriendRequests((prev) => (prev.some((r) => r.id === req.id) ? prev : [req, ...prev]));
+      showToast({
+        title: 'New Friend Request',
+        body: `${req.from.displayName} wants to connect on PlayMe`,
+        avatarUrl: req.from.avatarUrl,
+        avatarColor: req.from.avatarColor,
+        kind: 'friend_request',
+      });
+      if (soundEnabledRef.current) playNotificationChime();
+    };
+
+    const onFriendUpdated = ({ id, status, user: other }: { id: string; status: string; user?: SocialUser }) => {
+      setOutgoingRequests((prev) => prev.filter((r) => r.id !== id));
+      setFriendRequests((prev) => prev.filter((r) => r.id !== id));
+      if (status === 'accepted' && other) {
+        setContacts((prev) => (prev.some((c) => c.id === other.id) ? prev : [other, ...prev]));
+        setDiscoverable((prev) => prev.filter((u) => u.id !== other.id));
+        showToast({
+          title: 'Friend Connected',
+          body: `You and ${other.displayName} are now friends`,
+          avatarUrl: other.avatarUrl,
+          avatarColor: other.avatarColor,
+          kind: 'system',
+        });
+      }
+    };
+
+    const onRoomSync = ({ position, status }: { position: number; status: string }) => {
+      setActiveRoom((prev) => (prev ? { ...prev, position, status: status as any } : prev));
+    };
+
+    const onJoinedRoom = ({ user: joined }: { user: SocialUser }) => {
+      setActiveRoom((prev) => (prev ? { ...prev, members: [...prev.members.filter((m) => m.id !== joined.id), joined] } : prev));
+    };
+
+    const onLeftRoom = ({ userId }: { userId: string }) => {
+      setActiveRoom((prev) => (prev ? { ...prev, members: prev.members.filter((m) => m.id !== userId) } : prev));
+    };
+
+    socket.on('new_message', onNewMessage);
+    socket.on('chat_created', onChatCreatedOrUpdated);
+    socket.on('chat_updated', onChatCreatedOrUpdated);
+    socket.on('typing', onTyping);
+    socket.on('stop_typing', onStopTyping);
+    socket.on('messages_delivered', onDelivered);
+    socket.on('messages_read', onRead);
+    socket.on('message_reaction', onReaction);
+    socket.on('message_deleted', onDeleted);
+    socket.on('presence_update', onPresence);
+    socket.on('now_playing_update', onNowPlaying);
+    socket.on('friend_request_received', onFriendRequest);
+    socket.on('friend_request_updated', onFriendUpdated);
+    socket.on('room_sync', onRoomSync);
+    socket.on('user_joined_room', onJoinedRoom);
+    socket.on('user_left_room', onLeftRoom);
+
+    return () => {
+      socket.off('new_message', onNewMessage);
+      socket.off('chat_created', onChatCreatedOrUpdated);
+      socket.off('chat_updated', onChatCreatedOrUpdated);
+      socket.off('typing', onTyping);
+      socket.off('stop_typing', onStopTyping);
+      socket.off('messages_delivered', onDelivered);
+      socket.off('messages_read', onRead);
+      socket.off('message_reaction', onReaction);
+      socket.off('message_deleted', onDeleted);
+      socket.off('presence_update', onPresence);
+      socket.off('now_playing_update', onNowPlaying);
+      socket.off('friend_request_received', onFriendRequest);
+      socket.off('friend_request_updated', onFriendUpdated);
+      socket.off('room_sync', onRoomSync);
+      socket.off('user_joined_room', onJoinedRoom);
+      socket.off('user_left_room', onLeftRoom);
+    };
+  }, [isAuthenticated, token, user?.uid, refreshSocial, showToast, requestOpenChat]);
+
+  // Broadcast currently playing song automatically
+  useEffect(() => {
+    if (!isAuthenticated || !currentTrack) return;
+    const s = getSocket();
+    if (s.connected) {
+      s.emit('now_playing', {
+        title: currentTrack.title,
+        artist: currentTrack.artist,
+        trackId: currentTrack.id,
+        coverUrl: currentTrack.coverUrl,
+        youtubeId: currentTrack.youtubeId,
+      });
+    }
+  }, [isAuthenticated, currentTrack?.id]);
+
   const totalUnread = chats.reduce((sum, c) => sum + (c.unreadCount || 0), 0);
 
-  // ── Firebase real-time listeners ────────────────────────────────────────────
-  useEffect(() => {
-    if (!firebaseUser) return;
+  const getUserById = useCallback(
+    (id: string) => {
+      if (me && id === me.id) return me;
+      const inContacts = contacts.find((u) => u.id === id);
+      if (inContacts) return inContacts;
+      for (const c of chats) {
+        const m = c.members.find((u) => u.id === id);
+        if (m) return m;
+      }
+      return discoverable.find((u) => u.id === id);
+    },
+    [me, contacts, chats, discoverable]
+  );
 
-    const uid = firebaseUser.uid;
-
-    // Update user presence in Firestore
-    const userRef = doc(db, 'users', uid);
-    setDoc(userRef, {
-      displayName: firebaseUser.displayName || 'User',
-      username: firebaseUser.email?.split('@')[0] || uid,
-      avatarUrl: firebaseUser.photoURL || null,
-      avatarColor: 'from-pink-500 to-purple-600',
-      isOnline: true,
-      lastSeen: serverTimestamp(),
-      email: firebaseUser.email,
-    }, { merge: true }).catch(console.error);
-
-    // Set offline on disconnect
-    return () => {
-      setDoc(userRef, { isOnline: false, lastSeen: serverTimestamp() }, { merge: true }).catch(console.error);
-    };
-  }, [firebaseUser]);
-
-  // ── Listen to real chats from Firestore ─────────────────────────────────────
-  useEffect(() => {
-    if (!firebaseUser) return;
-
-    const uid = firebaseUser.uid;
-    const chatsQuery = query(
-      collection(db, 'chats'),
-      where('memberIds', 'array-contains', uid),
-      orderBy('updatedAt', 'desc'),
-      limit(50)
+  // ── Messaging actions ───────────────────────────────────────────────────────
+  const sendMessage = useCallback(async (chatId: string, text: string, replyTo?: string) => {
+    const { message } = await apiFetch<{ message: Message }>(`/api/social/chats/${chatId}/messages`, {
+      method: 'POST',
+      body: JSON.stringify({ type: 'text', text, replyTo }),
+    });
+    setChats((prev) =>
+      prev.map((c) =>
+        c.id !== chatId || c.messages.some((m) => m.id === message.id)
+          ? c
+          : { ...c, messages: [...c.messages, message], lastMessage: message, unreadCount: 0 }
+      )
     );
-
-    const unsubChats = onSnapshot(chatsQuery, async (snap) => {
-      const realChats: Chat[] = [];
-
-      for (const chatDoc of snap.docs) {
-        const data = chatDoc.data();
-        const chatId = chatDoc.id;
-
-        // Load members
-        const memberUsers: SocialUser[] = [];
-        for (const memberId of (data.memberIds || [])) {
-          if (memberId === uid) continue;
-          try {
-            const userSnap = await getDoc(doc(db, 'users', memberId));
-            if (userSnap.exists()) {
-              memberUsers.push(buildSocialUser(memberId, userSnap.data()));
-            }
-          } catch { /* skip */ }
-        }
-
-        // Load latest messages
-        const msgsQuery = query(
-          collection(db, 'chats', chatId, 'messages'),
-          orderBy('createdAt', 'desc'),
-          limit(50)
-        );
-        const msgsSnap = await getDocs(msgsQuery);
-        const messages: Message[] = msgsSnap.docs.reverse().map(m => {
-          const d = m.data();
-          return {
-            id: m.id,
-            chatId,
-            senderId: d.senderId,
-            type: d.type || 'text',
-            text: d.text,
-            track: d.track,
-            reactions: d.reactions || [],
-            createdAt: d.createdAt instanceof Timestamp ? d.createdAt.toDate().toISOString() : d.createdAt,
-            isRead: d.isRead ?? true,
-          };
-        });
-
-        const lastMsg = messages[messages.length - 1];
-        const unreadCount = (data.unreadCounts || {})[uid] || 0;
-
-        realChats.push({
-          id: chatId,
-          type: data.type || 'dm',
-          name: data.name,
-          members: memberUsers,
-          messages,
-          lastMessage: lastMsg,
-          unreadCount,
-        });
-      }
-
-      // Merge: owner gets demo chats first, then real chats
-      if (isOwner) {
-        setChats([...MOCK_CHATS, ...realChats]);
-      } else {
-        setChats(realChats);
-      }
-    }, (err) => {
-      console.warn('[Social] Firestore chats listener error:', err.message);
-      // Firestore may need index or rules — fall back gracefully
-      if (isOwner) setChats(MOCK_CHATS);
-    });
-
-    return () => unsubChats();
-  }, [firebaseUser, isOwner]);
-
-  // ── Socket.IO setup ─────────────────────────────────────────────────────────
-  useEffect(() => {
-    if (!firebaseUser) return;
-
-    const socket = connectSocket(firebaseUser.uid, firebaseUser.displayName || 'User');
-
-    socket.on('new_message', (msg: { chatId: string; message: Message }) => {
-      setChats(prev => prev.map(c => {
-        if (c.id !== msg.chatId) return c;
-        // Don't add if already present (from Firestore listener)
-        if (c.messages.find(m => m.id === msg.message.id)) return c;
-        const newMsg = { ...msg.message };
-        return { ...c, messages: [...c.messages, newMsg], lastMessage: newMsg, unreadCount: c.unreadCount + 1 };
-      }));
-    });
-
-    socket.on('typing', ({ chatId, displayName }: { chatId: string; displayName: string }) => {
-      setTypingUsers(prev => {
-        const existing = prev[chatId] || [];
-        if (existing.includes(displayName)) return prev;
-        return { ...prev, [chatId]: [...existing, displayName] };
-      });
-      setTimeout(() => {
-        setTypingUsers(prev => ({
-          ...prev,
-          [chatId]: (prev[chatId] || []).filter(n => n !== displayName),
-        }));
-      }, 3000);
-    });
-
-    socket.on('room_sync', ({ position, status }: { position: number; status: string }) => {
-      setActiveRoom(prev => prev ? { ...prev, position, status: status as any } : prev);
-    });
-
-    socket.on('user_joined_room', ({ user }: { user: SocialUser }) => {
-      setActiveRoom(prev => prev ? { ...prev, members: [...prev.members.filter(m => m.id !== user.id), user] } : prev);
-    });
-
-    socket.on('user_left_room', ({ userId }: { userId: string }) => {
-      setActiveRoom(prev => prev ? { ...prev, members: prev.members.filter(m => m.id !== userId) } : prev);
-    });
-
-    return () => {
-      socket.off('new_message');
-      socket.off('typing');
-      socket.off('room_sync');
-      socket.off('user_joined_room');
-      socket.off('user_left_room');
-      disconnectSocket();
-    };
-  }, [firebaseUser]);
-
-  // ── Core actions ────────────────────────────────────────────────────────────
-
-  const getUserById = useCallback((id: string) => {
-    if (id === 'me' || id === firebaseUser?.uid) return me;
-    return MOCK_USERS.find(u => u.id === id) || MOCK_SUGGESTIONS.find(u => u.id === id);
-  }, [firebaseUser, me]);
-
-  const addLocalMessage = useCallback((chatId: string, msg: Omit<Message, 'id' | 'createdAt' | 'isRead' | 'reactions'>) => {
-    const newMsg: Message = { ...msg, id: `msg_${++msgCounter.current}`, createdAt: new Date().toISOString(), isRead: true, reactions: [] };
-    setChats(prev => prev.map(c => {
-      if (c.id !== chatId) return c;
-      return { ...c, messages: [...c.messages, newMsg], lastMessage: newMsg, unreadCount: 0 };
-    }));
-    return newMsg;
   }, []);
 
-  const sendMessage = useCallback(async (chatId: string, text: string) => {
-    // For demo chats (mock IDs), only update local state
-    const isDemoChat = chatId.startsWith('dm_') || chatId.startsWith('grp_');
-    if (isDemoChat || !firebaseUser) {
-      addLocalMessage(chatId, { chatId, senderId: firebaseUser?.uid || 'me', type: 'text', text });
-      return;
-    }
+  const sendMusicMessage = useCallback(async (chatId: string, track: SharedTrack, text?: string) => {
+    const { message } = await apiFetch<{ message: Message }>(`/api/social/chats/${chatId}/messages`, {
+      method: 'POST',
+      body: JSON.stringify({ type: 'music', track, text }),
+    });
+    setChats((prev) =>
+      prev.map((c) =>
+        c.id !== chatId || c.messages.some((m) => m.id === message.id)
+          ? c
+          : { ...c, messages: [...c.messages, message], lastMessage: message, unreadCount: 0 }
+      )
+    );
+  }, []);
 
-    // Real Firestore + Socket.IO
-    const msgData = {
-      chatId,
-      senderId: firebaseUser.uid,
-      type: 'text',
-      text,
-      createdAt: serverTimestamp(),
-      isRead: false,
-      reactions: [],
-    };
+  const sendPlaylistMessage = useCallback(async (chatId: string, playlist: SharedPlaylist, text?: string) => {
+    const { message } = await apiFetch<{ message: Message }>(`/api/social/chats/${chatId}/messages`, {
+      method: 'POST',
+      body: JSON.stringify({ type: 'playlist', playlist, text }),
+    });
+    setChats((prev) =>
+      prev.map((c) =>
+        c.id !== chatId || c.messages.some((m) => m.id === message.id)
+          ? c
+          : { ...c, messages: [...c.messages, message], lastMessage: message, unreadCount: 0 }
+      )
+    );
+  }, []);
 
-    try {
-      const ref = await addDoc(collection(db, 'chats', chatId, 'messages'), msgData);
-      await updateDoc(doc(db, 'chats', chatId), { updatedAt: serverTimestamp(), lastMessageText: text });
+  const sendMusicLinkMessage = useCallback(async (chatId: string, musicLink: SharedMusicLink, text?: string) => {
+    const { message } = await apiFetch<{ message: Message }>(`/api/social/chats/${chatId}/messages`, {
+      method: 'POST',
+      body: JSON.stringify({ type: 'music_link', musicLink, text }),
+    });
+    setChats((prev) =>
+      prev.map((c) =>
+        c.id !== chatId || c.messages.some((m) => m.id === message.id)
+          ? c
+          : { ...c, messages: [...c.messages, message], lastMessage: message, unreadCount: 0 }
+      )
+    );
+  }, []);
 
-      // Also emit via socket for instant delivery
-      const socket = getSocket();
-      const newMsg: Message = { id: ref.id, chatId, senderId: firebaseUser.uid, type: 'text', text, createdAt: new Date().toISOString(), isRead: false, reactions: [] };
-      socket.emit('send_message', { chatId, message: newMsg });
-
-      // Optimistic local update
-      setChats(prev => prev.map(c => {
-        if (c.id !== chatId) return c;
-        return { ...c, messages: [...c.messages, newMsg], lastMessage: newMsg, unreadCount: 0 };
-      }));
-    } catch (err) {
-      console.error('[Social] Failed to send message:', err);
-      // Fallback: local only
-      addLocalMessage(chatId, { chatId, senderId: firebaseUser.uid, type: 'text', text });
-    }
-  }, [firebaseUser, addLocalMessage]);
-
-  const sendMusicMessage = useCallback(async (chatId: string, track: SharedTrack) => {
-    const isDemoChat = chatId.startsWith('dm_') || chatId.startsWith('grp_');
-    if (isDemoChat || !firebaseUser) {
-      addLocalMessage(chatId, { chatId, senderId: firebaseUser?.uid || 'me', type: 'music', track });
-      return;
-    }
-
-    const msgData = { chatId, senderId: firebaseUser.uid, type: 'music', track, createdAt: serverTimestamp(), isRead: false, reactions: [] };
-    try {
-      const ref = await addDoc(collection(db, 'chats', chatId, 'messages'), msgData);
-      await updateDoc(doc(db, 'chats', chatId), { updatedAt: serverTimestamp(), lastMessageText: `🎵 ${track.title}` });
-      const newMsg: Message = { id: ref.id, chatId, senderId: firebaseUser.uid, type: 'music', track, createdAt: new Date().toISOString(), isRead: false, reactions: [] };
-      getSocket().emit('send_message', { chatId, message: newMsg });
-      setChats(prev => prev.map(c => c.id !== chatId ? c : { ...c, messages: [...c.messages, newMsg], lastMessage: newMsg, unreadCount: 0 }));
-    } catch {
-      addLocalMessage(chatId, { chatId, senderId: firebaseUser.uid, type: 'music', track });
-    }
-  }, [firebaseUser, addLocalMessage]);
-
-  const sendMusicToChat = useCallback((chatId: string, track: SharedTrack) => {
-    sendMusicMessage(chatId, track);
-  }, [sendMusicMessage]);
-
-  const addReaction = useCallback((chatId: string, messageId: string, emoji: string) => {
-    const myId = firebaseUser?.uid || 'me';
-    setChats(prev => prev.map(c => {
-      if (c.id !== chatId) return c;
-      return {
-        ...c,
-        messages: c.messages.map(m => {
-          if (m.id !== messageId) return m;
-          const existing = m.reactions.find(r => r.emoji === emoji);
-          if (existing) {
-            const alreadyReacted = existing.userIds.includes(myId);
-            return { ...m, reactions: m.reactions.map(r => r.emoji === emoji ? { ...r, userIds: alreadyReacted ? r.userIds.filter(id => id !== myId) : [...r.userIds, myId] } : r).filter(r => r.userIds.length > 0) };
-          }
-          return { ...m, reactions: [...m.reactions, { emoji, userIds: [myId] }] };
-        }),
+  const sendAttachmentMessage = useCallback(
+    async (
+      chatId: string,
+      file: Blob | File,
+      fileName: string,
+      kind?: 'voice',
+      durationSec?: number,
+      caption?: string,
+      replyTo?: string
+    ) => {
+      const mimeType = file.type || 'application/octet-stream';
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/octet-stream',
+        'x-chat-id': chatId,
+        'x-file-name': encodeURIComponent(fileName),
+        'x-file-mime': mimeType,
       };
-    }));
-  }, [firebaseUser]);
+      if (kind) headers['x-kind'] = kind;
+      if (durationSec !== undefined) headers['x-duration'] = String(durationSec);
 
-  const markAsRead = useCallback((chatId: string) => {
-    setChats(prev => prev.map(c => c.id === chatId ? { ...c, unreadCount: 0 } : c));
+      const { attachment } = await apiFetch<{ attachment: any }>('/api/social/upload', {
+        method: 'POST',
+        headers,
+        body: file,
+      });
+
+      const { message } = await apiFetch<{ message: Message }>(`/api/social/chats/${chatId}/messages`, {
+        method: 'POST',
+        body: JSON.stringify({
+          type: attachment.kind,
+          text: caption || undefined,
+          attachmentId: attachment.id,
+          replyTo,
+        }),
+      });
+      setChats((prev) =>
+        prev.map((c) =>
+          c.id !== chatId || c.messages.some((m) => m.id === message.id)
+            ? c
+            : { ...c, messages: [...c.messages, message], lastMessage: message, unreadCount: 0 }
+        )
+      );
+    },
+    []
+  );
+
+  const fetchMusicLinkPreview = useCallback(async (url: string) => {
+    const { musicLink } = await apiFetch<{ musicLink: SharedMusicLink }>(
+      `/api/social/music/link-preview?url=${encodeURIComponent(url)}`
+    );
+    return musicLink;
   }, []);
 
-  const acceptFriendRequest = useCallback(async (requestId: string) => {
-    setFriendRequests(prev => prev.filter(r => r.id !== requestId));
-    if (firebaseUser) {
-      try {
-        await updateDoc(doc(db, 'friendships', requestId), { status: 'accepted' });
-      } catch { /* ignore */ }
-    }
-  }, [firebaseUser]);
-
-  const declineFriendRequest = useCallback(async (requestId: string) => {
-    setFriendRequests(prev => prev.filter(r => r.id !== requestId));
-    if (firebaseUser) {
-      try {
-        await updateDoc(doc(db, 'friendships', requestId), { status: 'declined' });
-      } catch { /* ignore */ }
-    }
-  }, [firebaseUser]);
-
-  const startRoom = useCallback((track: SharedTrack) => {
-    const room: ListeningRoom = {
-      id: `room_${Date.now()}`,
-      name: `${me.displayName}'s Room`,
-      hostId: me.id,
-      track,
-      status: 'playing',
-      position: 0,
-      members: [me],
-      createdAt: new Date().toISOString(),
-    };
-    setActiveRoom(room);
-    if (firebaseUser) {
-      getSocket().emit('create_room', { room });
-    }
-  }, [me, firebaseUser]);
-
-  const joinRoom = useCallback((room: ListeningRoom) => {
-    setActiveRoom({ ...room, members: [...room.members.filter(m => m.id !== me.id), me] });
-    if (firebaseUser) {
-      getSocket().emit('join_room', { roomId: room.id, user: me });
-    }
-  }, [me, firebaseUser]);
-
-  const leaveRoom = useCallback(() => {
-    if (activeRoom && firebaseUser) {
-      getSocket().emit('leave_room', { roomId: activeRoom.id, userId: me.id });
-    }
-    setActiveRoom(null);
-  }, [activeRoom, me, firebaseUser]);
-
-  const searchUsers = useCallback(async (searchQuery: string): Promise<SocialUser[]> => {
-    if (!searchQuery.trim()) return [];
-    try {
-      const lowerQuery = searchQuery.toLowerCase();
-      // For a more robust partial search without a dedicated search engine,
-      // we'll fetch up to 100 users and filter locally by displayName or email/username
-      const q = query(
-        collection(db, 'users'),
-        limit(100)
-      );
-      const snap = await getDocs(q);
-      
-      const allUsers = snap.docs
-        .filter(d => d.id !== firebaseUser?.uid)
-        .map(d => buildSocialUser(d.id, d.data()));
-
-      return allUsers.filter(u => 
-        u.displayName.toLowerCase().includes(lowerQuery) ||
-        u.username.toLowerCase().includes(lowerQuery) ||
-        (u.email && u.email.toLowerCase().includes(lowerQuery))
-      );
-    } catch {
-      return [];
-    }
-  }, [firebaseUser]);
-
-  const sendFriendRequest = useCallback(async (userId: string) => {
-    if (!firebaseUser) return;
-    try {
-      await addDoc(collection(db, 'friendships'), {
-        userIds: [firebaseUser.uid, userId],
-        requestedBy: firebaseUser.uid,
-        status: 'pending',
-        createdAt: serverTimestamp(),
-      });
-    } catch (err) {
-      console.error('[Social] Failed to send friend request:', err);
-    }
-  }, [firebaseUser]);
-
-  const createDMChat = useCallback(async (user: SocialUser): Promise<string> => {
-    if (!firebaseUser) return '';
-
-    // Check if DM already exists
-    const existingChat = chats.find(c =>
-      c.type === 'dm' &&
-      c.members.some(m => m.id === user.id) &&
-      !c.id.startsWith('dm_') // not a demo chat
+  const loadOlderMessages = useCallback(async (chatId: string): Promise<boolean> => {
+    const chat = chats.find((c) => c.id === chatId);
+    const oldest = chat?.messages[0]?.createdAt;
+    if (!oldest) return false;
+    const { messages, hasMore } = await apiFetch<{ messages: Message[]; hasMore: boolean }>(
+      `/api/social/chats/${chatId}/messages?before=${encodeURIComponent(oldest)}&limit=50`
     );
-    if (existingChat) return existingChat.id;
-
-    try {
-      const chatRef = await addDoc(collection(db, 'chats'), {
-        type: 'dm',
-        memberIds: [firebaseUser.uid, user.id],
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-        lastMessageText: '',
-        unreadCounts: { [firebaseUser.uid]: 0, [user.id]: 0 },
-      });
-      return chatRef.id;
-    } catch (err) {
-      console.error('[Social] Failed to create chat:', err);
-      return '';
+    if (messages.length > 0) {
+      setChats((prev) =>
+        prev.map((c) => {
+          if (c.id !== chatId) return c;
+          const existingIds = new Set(c.messages.map((m) => m.id));
+          const merged = [...messages.filter((m) => !existingIds.has(m.id)), ...c.messages];
+          return { ...c, messages: merged };
+        })
+      );
     }
-  }, [firebaseUser, chats]);
+    return hasMore;
+  }, [chats]);
+
+  const searchChatMessages = useCallback(async (chatId: string, q: string) => {
+    const { messages } = await apiFetch<{ messages: Message[] }>(
+      `/api/social/chats/${chatId}/search?q=${encodeURIComponent(q)}`
+    );
+    return messages;
+  }, []);
+
+  const addReaction = useCallback(async (chatId: string, messageId: string, emoji: string) => {
+    await apiFetch(`/api/social/chats/${chatId}/messages/${messageId}/react`, {
+      method: 'POST',
+      body: JSON.stringify({ emoji }),
+    });
+  }, []);
+
+  const deleteMessage = useCallback(async (chatId: string, messageId: string) => {
+    await apiFetch(`/api/social/chats/${chatId}/messages/${messageId}`, { method: 'DELETE' });
+  }, []);
+
+  const markAsRead = useCallback(async (chatId: string) => {
+    setChats((prev) => prev.map((c) => (c.id === chatId ? { ...c, unreadCount: 0 } : c)));
+    try {
+      await apiFetch(`/api/social/chats/${chatId}/read`, { method: 'POST' });
+    } catch { /* ignore */ }
+  }, []);
+
+  const togglePinChat = useCallback(async (chatId: string, pinned: boolean) => {
+    await apiFetch(`/api/social/chats/${chatId}/flags`, {
+      method: 'PATCH',
+      body: JSON.stringify({ pinned }),
+    });
+    setChats((prev) =>
+      prev
+        .map((c) => (c.id === chatId ? { ...c, isPinned: pinned } : c))
+        .sort((a, b) => Number(!!b.isPinned) - Number(!!a.isPinned))
+    );
+  }, []);
+
+  const toggleMuteChat = useCallback(async (chatId: string, muted: boolean) => {
+    await apiFetch(`/api/social/chats/${chatId}/flags`, {
+      method: 'PATCH',
+      body: JSON.stringify({ muted }),
+    });
+    setChats((prev) => prev.map((c) => (c.id === chatId ? { ...c, isMuted: muted } : c)));
+  }, []);
 
   const sendTyping = useCallback((chatId: string) => {
-    if (!firebaseUser || chatId.startsWith('dm_') || chatId.startsWith('grp_')) return;
-    getSocket().emit('typing', { chatId, displayName: me.displayName });
-  }, [firebaseUser, me.displayName]);
+    const s = getSocket();
+    if (s.connected) s.emit('typing', { chatId });
+  }, []);
+
+  const sendStopTyping = useCallback((chatId: string) => {
+    const s = getSocket();
+    if (s.connected) s.emit('stop_typing', { chatId });
+  }, []);
+
+  // ── Contacts & friends ──────────────────────────────────────────────────────
+  const searchUsers = useCallback(async (q: string): Promise<SocialUser[]> => {
+    if (!q.trim()) return [];
+    const { users } = await apiFetch<{ users: SocialUser[] }>(
+      `/api/social/users/search?q=${encodeURIComponent(q)}`
+    );
+    return users;
+  }, []);
+
+  const sendFriendRequest = useCallback(async (toUserId: string) => {
+    const res = await apiFetch<{ id: string; status: string; autoAccepted?: boolean }>('/api/social/friend-requests', {
+      method: 'POST',
+      body: JSON.stringify({ toUserId }),
+    });
+    await refreshSocial();
+    return res;
+  }, [refreshSocial]);
+
+  const acceptFriendRequest = useCallback(async (requestId: string) => {
+    await apiFetch(`/api/social/friend-requests/${requestId}/respond`, {
+      method: 'POST',
+      body: JSON.stringify({ action: 'accepted' }),
+    });
+    await refreshSocial();
+  }, [refreshSocial]);
+
+  const declineFriendRequest = useCallback(async (requestId: string) => {
+    await apiFetch(`/api/social/friend-requests/${requestId}/respond`, {
+      method: 'POST',
+      body: JSON.stringify({ action: 'declined' }),
+    });
+    setFriendRequests((prev) => prev.filter((r) => r.id !== requestId));
+  }, []);
+
+  const removeFriend = useCallback(async (userId: string) => {
+    await apiFetch(`/api/social/friends/${userId}`, { method: 'DELETE' });
+    setContacts((prev) => prev.filter((c) => c.id !== userId));
+  }, []);
+
+  const blockUser = useCallback(async (userId: string) => {
+    await apiFetch(`/api/social/users/${userId}/block`, { method: 'POST' });
+    setContacts((prev) => prev.filter((c) => c.id !== userId));
+    setDiscoverable((prev) => prev.filter((c) => c.id !== userId));
+  }, []);
+
+  const matchDeviceContacts = useCallback(async (list: Array<{ name?: string; email?: string; phone?: string }>) => {
+    return apiFetch<ContactMatchResult>('/api/social/contacts/match', {
+      method: 'POST',
+      body: JSON.stringify({ contacts: list }),
+    });
+  }, []);
+
+  const createContactInvite = useCallback(async (contact: { name?: string; email?: string; phone?: string }) => {
+    const res = await apiFetch<{ id: string; inviteCode: string; inviteUrl: string; createdAt: string }>('/api/social/invites', {
+      method: 'POST',
+      body: JSON.stringify(contact),
+    });
+    setInvites((prev) => [
+      { id: res.id, contactName: contact.name || '', email: contact.email || '', phone: contact.phone || '', inviteCode: res.inviteCode, createdAt: res.createdAt },
+      ...prev,
+    ]);
+    return { inviteUrl: res.inviteUrl, inviteCode: res.inviteCode };
+  }, []);
+
+  const createDMChat = useCallback(async (userId: string): Promise<string> => {
+    const { chat } = await apiFetch<{ chat: Chat }>('/api/social/chats/dm', {
+      method: 'POST',
+      body: JSON.stringify({ userId }),
+    });
+    setChats((prev) => (prev.some((c) => c.id === chat.id) ? prev : [chat, ...prev]));
+    return chat.id;
+  }, []);
+
+  const createGroupChat = useCallback(async (name: string, memberIds: string[]): Promise<string> => {
+    const { chat } = await apiFetch<{ chat: Chat }>('/api/social/chats/group', {
+      method: 'POST',
+      body: JSON.stringify({ name, memberIds }),
+    });
+    setChats((prev) => (prev.some((c) => c.id === chat.id) ? prev : [chat, ...prev]));
+    return chat.id;
+  }, []);
+
+  const addGroupMembers = useCallback(async (chatId: string, memberIds: string[]) => {
+    const { chat } = await apiFetch<{ chat: Chat }>(`/api/social/chats/${chatId}/members`, {
+      method: 'POST',
+      body: JSON.stringify({ memberIds }),
+    });
+    setChats((prev) => prev.map((c) => (c.id === chatId ? chat : c)));
+  }, []);
+
+  const leaveGroup = useCallback(async (chatId: string) => {
+    if (!me) return;
+    await apiFetch(`/api/social/chats/${chatId}/members/${me.id}`, { method: 'DELETE' });
+    setChats((prev) => prev.filter((c) => c.id !== chatId));
+    if (activeChatId === chatId) setActiveChatId(null);
+  }, [me, activeChatId]);
+
+  const updateMyProfile = useCallback(async (updates: { displayName?: string; username?: string; bio?: string; phoneNumber?: string }) => {
+    const updated = await apiFetch<SocialUser>('/api/social/profile/me', {
+      method: 'PATCH',
+      body: JSON.stringify(updates),
+    });
+    setMe(updated);
+  }, []);
+
+  const uploadMyAvatar = useCallback(async (file: File): Promise<string> => {
+    const res = await apiFetch<{ avatarUrl: string; profile: SocialUser }>('/api/social/profile/avatar', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'x-file-name': encodeURIComponent(file.name),
+        'x-file-mime': file.type || 'image/png',
+      },
+      body: file,
+    });
+    setMe(res.profile);
+    return res.avatarUrl;
+  }, []);
+
+  const startRoom = useCallback(
+    (track: SharedTrack) => {
+      if (!me) return;
+      const room: ListeningRoom = {
+        id: `room_${Date.now()}`,
+        name: `${me.displayName}'s Room`,
+        hostId: me.id,
+        track,
+        status: 'playing',
+        position: 0,
+        members: [me],
+        createdAt: new Date().toISOString(),
+      };
+      setActiveRoom(room);
+      getSocket().emit('create_room', { room });
+    },
+    [me]
+  );
+
+  const joinRoom = useCallback(
+    (room: ListeningRoom) => {
+      if (!me) return;
+      setActiveRoom({ ...room, members: [...room.members.filter((m) => m.id !== me.id), me] });
+      getSocket().emit('join_room', { roomId: room.id, user: me });
+    },
+    [me]
+  );
+
+  const leaveRoom = useCallback(() => {
+    if (activeRoom) {
+      getSocket().emit('leave_room', { roomId: activeRoom.id });
+    }
+    setActiveRoom(null);
+  }, [activeRoom]);
 
   return (
-    <SocialContext.Provider value={{
-      me,
-      chats,
-      contacts,
-      friendRequests,
-      suggestions,
-      activeRoom,
-      availableTracks: MOCK_TRACKS,
-      isRealMode,
-      isOwner,
-      sendMessage,
-      sendMusicMessage,
-      addReaction,
-      markAsRead,
-      acceptFriendRequest,
-      declineFriendRequest,
-      startRoom,
-      joinRoom,
-      leaveRoom,
-      getUserById,
-      sendMusicToChat,
-      searchUsers,
-      sendFriendRequest,
-      createDMChat,
-      typingUsers,
-      sendTyping,
-      totalUnread,
-    }}>
+    <SocialContext.Provider
+      value={{
+        me,
+        isAuthenticated,
+        loading,
+        error,
+        chats,
+        contacts,
+        friendRequests,
+        outgoingRequests,
+        discoverable,
+        invites,
+        activeChatId,
+        setActiveChatId,
+        activeRoom,
+        typingUsers,
+        totalUnread,
+        notificationsEnabled,
+        soundEnabled,
+        setSoundEnabled,
+        requestNotificationPermission,
+        toast,
+        dismissToast,
+        refreshSocial,
+        sendMessage,
+        sendMusicMessage,
+        sendPlaylistMessage,
+        sendMusicLinkMessage,
+        sendAttachmentMessage,
+        fetchMusicLinkPreview,
+        loadOlderMessages,
+        searchChatMessages,
+        addReaction,
+        deleteMessage,
+        markAsRead,
+        togglePinChat,
+        toggleMuteChat,
+        sendTyping,
+        sendStopTyping,
+        searchUsers,
+        sendFriendRequest,
+        acceptFriendRequest,
+        declineFriendRequest,
+        removeFriend,
+        blockUser,
+        matchDeviceContacts,
+        createContactInvite,
+        createDMChat,
+        createGroupChat,
+        addGroupMembers,
+        leaveGroup,
+        updateMyProfile,
+        uploadMyAvatar,
+        getUserById,
+        startRoom,
+        joinRoom,
+        leaveRoom,
+        openChatRequested,
+        clearOpenChatRequested,
+        requestOpenChat,
+      }}
+    >
       {children}
     </SocialContext.Provider>
   );

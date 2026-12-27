@@ -10,7 +10,7 @@ import { ErrorBoundary } from './ErrorBoundary';
 import { SongActionsMenu } from './SongActionsMenu';
 import { WordByWordLine } from './WordByWordLine';
 import { SettingsModal } from './SettingsModal';
-import { SocialProvider } from './social/SocialContext';
+import { useSocial } from './social/SocialContext';
 
 const LiveStageView = lazy(() => import('./LiveStageView').then(m => ({ default: React.memo(m.LiveStageView) })));
 const DiscoverView = lazy(() => import('./DiscoverView').then(m => ({ default: React.memo(m.DiscoverView) })));
@@ -41,6 +41,7 @@ interface MavFarmViewProps {
 
 export const MavFarmView: React.FC<MavFarmViewProps> = ({ onAuthClick, onProfileClick, onToggleLayout }) => {
   const { user, logout, isSubscribed, setShowPremiumModal } = useAuth();
+  const { totalUnread, friendRequests, toast, dismissToast, openChatRequested, clearOpenChatRequested, requestOpenChat } = useSocial();
   const {
     currentTrack,
     isPlaying,
@@ -88,6 +89,13 @@ export const MavFarmView: React.FC<MavFarmViewProps> = ({ onAuthClick, onProfile
   const [showDownloadModal, setShowDownloadModal] = useState(false);
   const [hasOpenedDownloadModal, setHasOpenedDownloadModal] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+
+  useEffect(() => {
+    if (openChatRequested) {
+      setActiveTab(TabletTab.SOCIAL_CHAT);
+      clearOpenChatRequested();
+    }
+  }, [openChatRequested, clearOpenChatRequested]);
 
   useEffect(() => {
     if (showDownloadModal) setHasOpenedDownloadModal(true);
@@ -789,8 +797,11 @@ export const MavFarmView: React.FC<MavFarmViewProps> = ({ onAuthClick, onProfile
       >
         <div className={`rounded-full px-4 py-1.5 relative transition-colors ${activeTab === TabletTab.SOCIAL_CHAT ? (isYtActive ? 'bg-white/20 text-white' : 'bg-pink-500/20 text-pink-400') : 'text-white/50 hover:text-white'}`}>
           <MessageCircle size={22} className={activeTab === TabletTab.SOCIAL_CHAT ? 'fill-current' : ''} />
-          {activeTab !== TabletTab.SOCIAL_CHAT && <div className="absolute top-1.5 right-3 w-2 h-2 bg-pink-500 rounded-full" />}
-          {activeTab === TabletTab.SOCIAL_CHAT && <div className="absolute -top-1 -right-2 bg-pink-500 text-white text-[9px] font-bold px-1.5 py-0.5 rounded-full border border-pink-600 shadow-sm">7</div>}
+          {totalUnread > 0 && (
+            <div className="absolute -top-1 -right-2 bg-gradient-to-r from-pink-500 to-purple-500 text-white text-[9px] font-bold px-1.5 py-0.5 rounded-full border border-pink-400/50 shadow-sm min-w-[18px] text-center">
+              {totalUnread > 99 ? '99+' : totalUnread}
+            </div>
+          )}
         </div>
         <span className={`text-[10px] md:text-[11px] font-medium mt-0.5 ${activeTab === TabletTab.SOCIAL_CHAT ? (isYtActive ? 'text-white' : 'text-pink-400') : 'text-white/50'}`}>Chats</span>
       </div>
@@ -800,8 +811,13 @@ export const MavFarmView: React.FC<MavFarmViewProps> = ({ onAuthClick, onProfile
         className="flex flex-col items-center justify-center cursor-pointer min-w-[70px] md:min-w-[80px]"
         onClick={() => handleTabChange(TabletTab.SOCIAL_PEOPLE)}
       >
-        <div className={`rounded-full px-4 py-1.5 transition-colors ${activeTab === TabletTab.SOCIAL_PEOPLE ? (isYtActive ? 'bg-white/20 text-white' : 'bg-pink-500/20 text-pink-400') : 'text-white/50 hover:text-white'}`}>
+        <div className={`rounded-full px-4 py-1.5 relative transition-colors ${activeTab === TabletTab.SOCIAL_PEOPLE ? (isYtActive ? 'bg-white/20 text-white' : 'bg-pink-500/20 text-pink-400') : 'text-white/50 hover:text-white'}`}>
           <UserCircle size={22} className={activeTab === TabletTab.SOCIAL_PEOPLE ? 'fill-current' : ''} />
+          {friendRequests.length > 0 && (
+            <div className="absolute -top-1 -right-2 bg-purple-500 text-white text-[9px] font-bold px-1.5 py-0.5 rounded-full border border-purple-400/50 shadow-sm min-w-[18px] text-center">
+              {friendRequests.length}
+            </div>
+          )}
         </div>
         <span className={`text-[10px] md:text-[11px] font-medium mt-0.5 ${activeTab === TabletTab.SOCIAL_PEOPLE ? (isYtActive ? 'text-white' : 'text-pink-400') : 'text-white/50'}`}>Contacts</span>
       </div>
@@ -1965,37 +1981,63 @@ export const MavFarmView: React.FC<MavFarmViewProps> = ({ onAuthClick, onProfile
             )}
             </AnimatePresence>
 
-            {/* Social Pages — Fixed full-screen overlay respecting sidebars */}
+            {/* Social Pages — Responsive full-screen overlay */}
             {(activeTab === TabletTab.SOCIAL_CHAT || activeTab === TabletTab.SOCIAL_PEOPLE) && (
               <div
-                className="fixed inset-0 z-[45] flex flex-col"
+                className="fixed inset-0 z-[45] flex flex-col px-2 sm:px-4 md:pl-[104px] md:pr-[76px] pt-[68px] pb-[84px] md:pb-5"
                 style={{
                   background: 'rgba(7, 9, 15, 0.96)',
                   backdropFilter: 'blur(4px)',
-                  paddingLeft: 'max(0px, min(128px, 8vw))',
-                  paddingRight: 'max(0px, min(80px, 6vw))',
-                  paddingTop: '72px',
-                  paddingBottom: '24px',
                 }}
               >
                 <Suspense fallback={<div className="w-full h-full flex items-center justify-center"><div className="w-8 h-8 border-4 border-white/20 border-t-white rounded-full animate-spin"></div></div>}>
                   {activeTab === TabletTab.SOCIAL_CHAT && (
                     <ErrorBoundary inline>
-                      <SocialProvider firebaseUser={user}>
-                        <SocialChatPage />
-                      </SocialProvider>
+                      <SocialChatPage />
                     </ErrorBoundary>
                   )}
                   {activeTab === TabletTab.SOCIAL_PEOPLE && (
                     <ErrorBoundary inline>
-                      <SocialProvider firebaseUser={user}>
-                        <SocialPeoplePage />
-                      </SocialProvider>
+                      <SocialPeoplePage />
                     </ErrorBoundary>
                   )}
                 </Suspense>
               </div>
             )}
+
+            {/* Global Real-Time Social Notification Toast */}
+            <AnimatePresence>
+              {toast && (
+                <motion.div
+                  initial={{ opacity: 0, y: -24, scale: 0.95 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: -16, scale: 0.95 }}
+                  onClick={() => {
+                    if (toast.chatId) {
+                      requestOpenChat(toast.chatId);
+                    } else if (toast.kind === 'friend_request') {
+                      handleTabChange(TabletTab.SOCIAL_PEOPLE);
+                    }
+                    dismissToast();
+                  }}
+                  className="fixed top-16 right-4 z-[160] max-w-xs w-full cursor-pointer bg-[#121626]/95 backdrop-blur-xl border border-pink-500/35 rounded-2xl p-3 shadow-[0_0_28px_rgba(236,72,153,0.22)] flex items-center gap-3"
+                >
+                  <div className={`w-10 h-10 rounded-xl bg-gradient-to-br ${toast.avatarColor || 'from-pink-500 to-purple-600'} flex items-center justify-center text-white font-bold text-sm overflow-hidden shrink-0`}>
+                    {toast.avatarUrl ? <img src={toast.avatarUrl} alt="" className="w-full h-full object-cover" /> : (toast.title[0] || 'P').toUpperCase()}
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <p className="text-white font-semibold text-[12px] truncate">{toast.title}</p>
+                    <p className="text-pink-200/75 text-[11px] truncate">{toast.body}</p>
+                  </div>
+                  <button
+                    onClick={(e) => { e.stopPropagation(); dismissToast(); }}
+                    className="text-white/40 hover:text-white p-1"
+                  >
+                    <X size={14} />
+                  </button>
+                </motion.div>
+              )}
+            </AnimatePresence>
           </div>
 
           {/* Right vertical utility selectors */}

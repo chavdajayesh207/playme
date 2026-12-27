@@ -16,6 +16,8 @@ import ytSearch from "yt-search";
 import jwt from "jsonwebtoken";
 import bcrypt from "bcryptjs";
 import { userDb } from "./server-user-db";
+import { socialDb } from "./server-social-db";
+import { registerSocialRoutes, attachSocialSocket } from "./server-social-routes";
 import cron from 'node-cron';
 import { UAParser } from "ua-parser-js";
 import { getWelcomeEmailHtml, getRecoveryCodeEmailHtml, getVerificationEmailHtml, getForgotOtpEmailHtml } from "./email-templates";
@@ -2148,6 +2150,7 @@ app.post("/api/auth/signup", async (req, res) => {
     const passwordHash = await bcrypt.hash(password, salt);
     
     const user = userDb.create(name, email, passwordHash);
+    socialDb.syncUser(user);
     
     // Generate Session
     const sessionId = crypto.randomUUID();
@@ -2398,7 +2401,8 @@ app.get("/api/user/sync", authenticateToken, (req: any, res) => {
     return res.json({
       favorites: user.favorites || [],
       history: user.history || [],
-      followedArtists: user.followedArtists || []
+      followedArtists: user.followedArtists || [],
+      playlists: user.playlists || []
     });
   } catch (err: any) {
     console.error("[Sync GET] error:", err);
@@ -2414,12 +2418,13 @@ app.post("/api/user/sync", authenticateToken, express.json({ limit: "5mb" }), (r
       return res.status(404).json({ error: "User not found" });
     }
 
-    const { favorites, history, followedArtists } = req.body;
+    const { favorites, history, followedArtists, playlists } = req.body;
     
     const updates: any = {};
     if (Array.isArray(favorites)) updates.favorites = favorites;
     if (Array.isArray(history)) updates.history = history;
     if (Array.isArray(followedArtists)) updates.followedArtists = followedArtists;
+    if (Array.isArray(playlists)) updates.playlists = playlists;
 
     userDb.update(user.id, updates);
 
@@ -2549,9 +2554,114 @@ app.post("/api/auth/reset", async (req, res) => {
   }
 });
 
+const FIREBASE_WEB_API_KEY = process.env.FIREBASE_WEB_API_KEY || "AIzaSyCvdfAPe5vnuaSUBO3J3KfzNqhXmaDiNNE";
+
+// 2b. POST /api/auth/google-signin (verify Firebase ID token or Google OAuth ID token, issue server JWT)
+app.post("/api/auth/google-signin", async (req, res) => {
+  try {
+    const { idToken, email: rawEmail, displayName, photoURL } = req.body || {};
+    let verifiedEmail = "";
+    let verifiedName = String(displayName || "").trim();
+    let verifiedPhoto = typeof photoURL === "string" ? photoURL : "";
+
+    if (idToken && typeof idToken === "string") {
+      // 1. Primary: Verify Firebase Auth ID token via Identity Toolkit accounts:lookup
+      const fbRes = await fetch(
+        `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${FIREBASE_WEB_API_KEY}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ idToken }),
+        }
+      );
+
+      if (fbRes.ok) {
+        const fbData: any = await fbRes.json();
+        const fbAccount = fbData?.users?.[0];
+        if (!fbAccount?.email) {
+          return res.status(401).json({ error: "Firebase account has no email address" });
+        }
+        verifiedEmail = String(fbAccount.email).toLowerCase();
+        verifiedName = verifiedName || String(fbAccount.displayName || verifiedEmail.split("@")[0]);
+        verifiedPhoto = verifiedPhoto || String(fbAccount.photoUrl || "");
+      } else {
+        // 2. Fallback: Try Google OAuth tokeninfo (for raw Google OAuth id_tokens)
+        const verifyRes = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`);
+        if (!verifyRes.ok) {
+          const errText = await fbRes.text().catch(() => "");
+          console.error("[Auth API] Token verification failed:", fbRes.status, errText);
+          return res.status(401).json({ error: "Invalid Firebase or Google ID token" });
+        }
+        const info: any = await verifyRes.json();
+        if (!info.email || info.email_verified === "false") {
+          return res.status(401).json({ error: "Google account email is not verified" });
+        }
+        verifiedEmail = String(info.email).toLowerCase();
+        verifiedName = verifiedName || String(info.name || verifiedEmail.split("@")[0]);
+        verifiedPhoto = verifiedPhoto || String(info.picture || "");
+      }
+    } else if (rawEmail && typeof rawEmail === "string") {
+      return res.status(401).json({ error: "Google ID token required for authentication" });
+    } else {
+      return res.status(400).json({ error: "Missing Google authentication token" });
+    }
+
+    let user = userDb.findByEmail(verifiedEmail);
+    if (!user) {
+      const randomPass = crypto.randomBytes(32).toString("hex");
+      const salt = await bcrypt.genSalt(10);
+      const passwordHash = await bcrypt.hash(randomPass, salt);
+      user = userDb.create(verifiedName, verifiedEmail, passwordHash);
+      user = userDb.update(user.id, {
+        isVerified: true,
+        avatar: verifiedPhoto || user.avatar,
+      })!;
+    } else if (verifiedPhoto && (!user.avatar || user.avatar.includes("dicebear.com"))) {
+      user = userDb.update(user.id, { avatar: verifiedPhoto, isVerified: true })!;
+    }
+
+    socialDb.syncUser(user);
+
+    const sessionId = crypto.randomUUID();
+    const ua = new UAParser(req.headers["user-agent"] || "");
+    const browser = ua.getBrowser();
+    const os = ua.getOS();
+    const device = ua.getDevice();
+    userDb.addSession(user.id, {
+      sessionId,
+      deviceInfo: device.type === "mobile" ? "Mobile" : "Desktop",
+      os: os.name ? `${os.name} ${os.version || ""}`.trim() : "Unknown OS",
+      browser: browser.name ? `${browser.name} ${browser.version || ""}`.trim() : "Unknown Browser",
+      ipAddress: (req.headers["x-forwarded-for"] as string) || req.socket?.remoteAddress || "Unknown IP",
+      loginTime: Date.now(),
+      lastActive: Date.now(),
+    });
+
+    const token = jwt.sign({ id: user.id, email: user.email, sessionId }, JWT_SECRET, { expiresIn: "7d" });
+    res.json({
+      token,
+      user: {
+        uid: user.id,
+        email: user.email,
+        displayName: user.name,
+        avatar: user.avatar,
+        provider: "google",
+        isVerified: true,
+        phoneNumber: user.phoneNumber,
+        createdAt: new Date(user.createdAt).toISOString(),
+      },
+    });
+  } catch (err: any) {
+    console.error("[Auth API] Google sign-in failed:", err);
+    res.status(500).json({ error: "Google sign-in failed" });
+  }
+});
+
 // ==========================================
-// Socket.IO — Real-time Social Messaging
+// PlayMe Social — REST API & Socket.IO
 // ==========================================
+registerSocialRoutes(app, JWT_SECRET, authenticateToken);
+
 async function startServer() {
   if (process.env.NODE_ENV !== "production") {
     const { createServer: createViteServer } = await import("vite");
@@ -2578,67 +2688,7 @@ async function startServer() {
     cors: { origin: "*", methods: ["GET", "POST"] },
   });
 
-  // Track online users: userId → socketId
-  const onlineUsers = new Map<string, string>();
-  // Track rooms: roomId → Set of socket IDs
-  const rooms = new Map<string, Set<string>>();
-
-  io.on("connection", (socket: any) => {
-    const { userId, displayName } = socket.handshake.auth || {};
-    if (!userId) return socket.disconnect();
-
-    onlineUsers.set(userId, socket.id);
-    console.log(`[Social WS] User connected: ${displayName} (${userId})`);
-
-    // ── Join a chat room ──────────────────────────────────────────────────────
-    socket.on("join_chat", ({ chatId }: { chatId: string }) => {
-      socket.join(`chat:${chatId}`);
-    });
-
-    // ── Send message (broadcast to chat room) ─────────────────────────────────
-    socket.on("send_message", ({ chatId, message }: { chatId: string; message: any }) => {
-      socket.to(`chat:${chatId}`).emit("new_message", { chatId, message });
-    });
-
-    // ── Typing indicator ──────────────────────────────────────────────────────
-    socket.on("typing", ({ chatId, displayName: dn }: { chatId: string; displayName: string }) => {
-      socket.to(`chat:${chatId}`).emit("typing", { chatId, displayName: dn });
-    });
-
-    // ── Create listening room ─────────────────────────────────────────────────
-    socket.on("create_room", ({ room }: { room: any }) => {
-      socket.join(`room:${room.id}`);
-      if (!rooms.has(room.id)) rooms.set(room.id, new Set());
-      rooms.get(room.id)!.add(socket.id);
-      io.to(`room:${room.id}`).emit("room_created", { room });
-    });
-
-    // ── Join listening room ───────────────────────────────────────────────────
-    socket.on("join_room", ({ roomId, user }: { roomId: string; user: any }) => {
-      socket.join(`room:${roomId}`);
-      if (!rooms.has(roomId)) rooms.set(roomId, new Set());
-      rooms.get(roomId)!.add(socket.id);
-      socket.to(`room:${roomId}`).emit("user_joined_room", { user });
-    });
-
-    // ── Sync room position (host broadcasts every 5s) ─────────────────────────
-    socket.on("sync_position", ({ roomId, position, status }: { roomId: string; position: number; status: string }) => {
-      socket.to(`room:${roomId}`).emit("room_sync", { position, status });
-    });
-
-    // ── Leave listening room ──────────────────────────────────────────────────
-    socket.on("leave_room", ({ roomId, userId: uid }: { roomId: string; userId: string }) => {
-      socket.leave(`room:${roomId}`);
-      rooms.get(roomId)?.delete(socket.id);
-      io.to(`room:${roomId}`).emit("user_left_room", { userId: uid });
-    });
-
-    // ── Disconnect ────────────────────────────────────────────────────────────
-    socket.on("disconnect", () => {
-      onlineUsers.delete(userId);
-      console.log(`[Social WS] User disconnected: ${displayName} (${userId})`);
-    });
-  });
+  attachSocialSocket(io, JWT_SECRET);
 
   const HOST = process.env.PLAYME_HOST || "0.0.0.0";
   httpServer.listen(PORT, HOST, () => {
