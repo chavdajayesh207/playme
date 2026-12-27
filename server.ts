@@ -7,7 +7,6 @@ import express from "express";
 import path from "path";
 import dotenv from "dotenv";
 import { GoogleGenAI, Type } from "@google/genai";
-import { createServer as createViteServer } from "vite";
 import { serverDb } from "./server-db";
 import { SERVER_STATIC_TRACKS, ServerTrack } from "./static-tracks";
 import crypto from "crypto";
@@ -21,10 +20,10 @@ import cron from 'node-cron';
 import { UAParser } from "ua-parser-js";
 import { getWelcomeEmailHtml, getRecoveryCodeEmailHtml, getVerificationEmailHtml, getForgotOtpEmailHtml } from "./email-templates";
 
-dotenv.config();
+dotenv.config({ path: process.env.PLAYME_ENV_PATH || path.join(process.cwd(), ".env") });
 
 const app = express();
-const PORT = 3001;
+const PORT = Number(process.env.PORT) || 3001;
 
 app.use(express.json({ limit: "60mb" }));
 app.use(express.urlencoded({ limit: "60mb", extended: true }));
@@ -1566,7 +1565,7 @@ app.get("/api/youtube/download", async (req, res) => {
     console.log(`[YouTube Downloader] Starting stream fetch for ID: ${youtubeId} (${format})`);
 
     // Resolve yt-dlp path from youtube-dl-exec
-    const ytDlpPath = path.resolve("./node_modules/youtube-dl-exec/bin/yt-dlp");
+    const ytDlpPath = process.env.PLAYME_YTDLP_PATH || path.resolve("./node_modules/youtube-dl-exec/bin/yt-dlp");
 
     // Set headers
     res.setHeader("Access-Control-Allow-Origin", "*");
@@ -2555,13 +2554,14 @@ app.post("/api/auth/reset", async (req, res) => {
 // ==========================================
 async function startServer() {
   if (process.env.NODE_ENV !== "production") {
+    const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: "spa",
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.join(process.cwd(), "dist");
+    const distPath = process.env.PLAYME_DIST_DIR || path.join(process.cwd(), "dist");
     app.use(express.static(distPath));
     app.get("*", (req, res) => {
       res.sendFile(path.join(distPath, "index.html"));
@@ -2640,7 +2640,8 @@ async function startServer() {
     });
   });
 
-  httpServer.listen(PORT, "0.0.0.0", () => {
+  const HOST = process.env.PLAYME_HOST || "0.0.0.0";
+  httpServer.listen(PORT, HOST, () => {
     console.log(`Server fully operational on http://localhost:${PORT}`);
     console.log(`[Social WS] Socket.IO ready on /social-ws`);
   });

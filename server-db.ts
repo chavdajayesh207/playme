@@ -1,7 +1,7 @@
 import fs from "fs";
 import path from "path";
 
-const DATA_DIR = path.join(process.cwd(), "server_data");
+const DATA_DIR = process.env.PLAYME_DATA_DIR || path.join(process.cwd(), "server_data");
 const CACHE_FILE = path.join(DATA_DIR, "api_cache.json");
 const TRACKS_METADATA_FILE = path.join(DATA_DIR, "tracks.json");
 const AUDIO_DIR = path.join(DATA_DIR, "audio");

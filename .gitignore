@@ -20,3 +20,5 @@ coverage/
 .env*
 !.env.example
 server_data/
+release/
+electron/server.cjs

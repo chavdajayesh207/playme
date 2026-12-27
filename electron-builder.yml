@@ -1,0 +1,43 @@
+appId: com.playme.desktop
+productName: PlayMe
+directories:
+  buildResources: build
+  output: release
+files:
+  - electron/**/*
+  - package.json
+  - node_modules/**/*
+  - "!node_modules/youtube-dl-exec/bin/**"
+extraResources:
+  - from: dist
+    to: app-dist
+    filter:
+      - "**/*"
+      - "!server.cjs"
+      - "!server.cjs.map"
+  - from: node_modules/youtube-dl-exec/bin/yt-dlp
+    to: bin/yt-dlp
+  - from: build/icons/512x512.png
+    to: icon.png
+asar: true
+linux:
+  target:
+    - target: AppImage
+      arch:
+        - x64
+  artifactName: PlayMe-${arch}.AppImage
+  icon: build/icons
+  category: AudioVideo
+  executableName: playme
+  syncDesktopName: true
+  synopsis: Immersive music streaming, podcasts, and visualizers
+  description: PlayMe desktop music player with curated streams, real-time visualizers, lyrics, and social listening rooms.
+  desktop:
+    entry:
+      Name: PlayMe
+      GenericName: Music Player
+      Comment: Immersive music streaming, podcasts, and real-time visualizers
+      Categories: AudioVideo;Audio;Music;Player;
+      StartupWMClass: PlayMe
+      Terminal: false
+      Keywords: music;audio;player;streaming;playme;
