@@ -117,16 +117,16 @@ export const TOP_LYRIC_TRACKS = [
     hasLyrics: true
   },
   {
-    id: "yt-d5zfMmVbzAY",
+    id: "yt-V9PVRfjEBTI",
     title: "BIRDS OF A FEATHER",
     artist: "Billie Eilish",
     album: "HIT ME HARD AND SOFT",
     duration: 210,
-    url: "https://www.youtube.com/watch?v=d5zfMmVbzAY",
-    coverUrl: "https://img.youtube.com/vi/d5zfMmVbzAY/hqdefault.jpg",
+    url: "https://www.youtube.com/watch?v=V9PVRfjEBTI",
+    coverUrl: "https://img.youtube.com/vi/V9PVRfjEBTI/hqdefault.jpg",
     genre: "Pop",
     isYoutube: true,
-    youtubeId: "d5zfMmVbzAY",
+    youtubeId: "V9PVRfjEBTI",
     hasLyrics: true
   },
   {

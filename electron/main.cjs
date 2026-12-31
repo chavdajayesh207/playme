@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, shell, dialog } = require("electron");
+const { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, shell, dialog } = require("electron");
 const { spawn } = require("child_process");
 const fs = require("fs");
 const http = require("http");
@@ -6,12 +6,21 @@ const net = require("net");
 const path = require("path");
 
 app.setName("PlayMe");
+if (typeof app.setAppUserModelId === "function") {
+  app.setAppUserModelId("com.playme.desktop");
+}
+if (typeof app.setDesktopName === "function") {
+  app.setDesktopName("playme.desktop");
+}
 
 if (process.platform === "linux") {
   app.commandLine.appendSwitch("ozone-platform-hint", "auto");
+  app.commandLine.appendSwitch("enable-gpu-rasterization");
+  app.commandLine.appendSwitch("enable-zero-copy");
 }
 
 let mainWindow = null;
+let tray = null;
 let serverProcess = null;
 let serverPort = 3001;
 let isQuitting = false;
@@ -28,39 +37,45 @@ const SPLASH_HTML = `<!doctype html>
       flex-direction: column;
       align-items: center;
       justify-content: center;
-      gap: 20px;
-      background: radial-gradient(circle at 50% 42%, #1f1b4d 0%, #0d0c1d 55%, #07060f 100%);
-      color: #e2e4ff;
+      gap: 22px;
+      background:
+        radial-gradient(circle at 30% 25%, rgba(0, 242, 255, 0.14) 0%, transparent 45%),
+        radial-gradient(circle at 75% 75%, rgba(236, 72, 153, 0.16) 0%, transparent 48%),
+        #05070c;
+      color: #f4f7fb;
       font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
       user-select: none;
     }
-    .bars { display: flex; align-items: center; gap: 10px; height: 64px; }
+    .bars { display: flex; align-items: center; gap: 9px; height: 64px; }
     .bar {
-      width: 10px;
+      width: 9px;
       border-radius: 999px;
-      background: linear-gradient(180deg, #c7c9ff 0%, #5b4fd6 100%);
-      animation: pulse 1.1s ease-in-out infinite;
+      background: linear-gradient(180deg, #00f2ff 0%, #a855f7 55%, #ec4899 100%);
+      box-shadow: 0 0 18px rgba(0, 242, 255, 0.35);
+      animation: pulse 1.05s ease-in-out infinite;
     }
     .bar:nth-child(1) { height: 24px; animation-delay: 0s; }
-    .bar:nth-child(2) { height: 46px; animation-delay: 0.15s; }
-    .bar:nth-child(3) { height: 64px; animation-delay: 0.3s; }
-    .bar:nth-child(4) { height: 48px; animation-delay: 0.45s; }
-    .bar:nth-child(5) { height: 28px; animation-delay: 0.6s; }
+    .bar:nth-child(2) { height: 46px; animation-delay: 0.12s; }
+    .bar:nth-child(3) { height: 64px; animation-delay: 0.24s; }
+    .bar:nth-child(4) { height: 48px; animation-delay: 0.36s; }
+    .bar:nth-child(5) { height: 28px; animation-delay: 0.48s; }
     .dot {
       width: 11px; height: 11px; border-radius: 50%;
-      background: #d3d5ff;
-      animation: blink 1.3s ease-in-out infinite;
+      background: #00f2ff;
+      box-shadow: 0 0 14px rgba(0, 242, 255, 0.8);
+      animation: blink 1.2s ease-in-out infinite;
     }
     @keyframes pulse {
-      0%, 100% { transform: scaleY(0.65); opacity: 0.78; }
+      0%, 100% { transform: scaleY(0.55); opacity: 0.72; }
       50% { transform: scaleY(1); opacity: 1; }
     }
     @keyframes blink {
-      0%, 100% { transform: scale(0.8); opacity: 0.45; }
+      0%, 100% { transform: scale(0.75); opacity: 0.45; }
       50% { transform: scale(1.15); opacity: 1; }
     }
-    h1 { font-size: 26px; font-weight: 700; letter-spacing: 0.02em; }
-    p { font-size: 13px; color: #9ca3d4; }
+    h1 { font-size: 28px; font-weight: 800; letter-spacing: -0.02em; }
+    h1 span { color: #00f2ff; }
+    p { font-size: 13px; color: rgba(185, 202, 203, 0.7); }
   </style>
 </head>
 <body>
@@ -68,8 +83,8 @@ const SPLASH_HTML = `<!doctype html>
     <div class="bar"></div><div class="bar"></div><div class="bar"></div>
     <div class="bar"></div><div class="bar"></div><div class="dot"></div>
   </div>
-  <h1>PlayMe</h1>
-  <p>Starting your audio engine...</p>
+  <h1>play <span>me</span></h1>
+  <p>Starting desktop audio engine...</p>
 </body>
 </html>`;
 
@@ -81,6 +96,71 @@ function resolveIconPath() {
   ];
   return candidates.find((p) => p && fs.existsSync(p));
 }
+
+function resolveTrayIconPath() {
+  const candidates = [
+    path.join(__dirname, "..", "build", "icons", "32x32.png"),
+    path.join(__dirname, "..", "build", "icons", "64x64.png"),
+    path.join(process.resourcesPath || "", "icon.png"),
+    path.join(__dirname, "..", "build", "icon.png"),
+  ];
+  return candidates.find((p) => p && fs.existsSync(p));
+}
+
+function createAppTray() {
+  if (tray) return;
+  const iconPath = resolveTrayIconPath();
+  if (!iconPath) return;
+  try {
+    const img = nativeImage.createFromPath(iconPath);
+    if (img.isEmpty()) return;
+    tray = new Tray(img.resize({ width: 22, height: 22 }));
+    tray.setToolTip("PlayMe Desktop");
+    const focusMain = () => {
+      if (!mainWindow) {
+        createWindow();
+        return;
+      }
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    };
+    tray.on("click", focusMain);
+    tray.on("double-click", focusMain);
+    tray.setContextMenu(
+      Menu.buildFromTemplate([
+        { label: "Open PlayMe", click: focusMain },
+        { label: "Reload", click: () => mainWindow && mainWindow.reload() },
+        { type: "separator" },
+        { label: "Open Data Folder", click: () => shell.openPath(app.getPath("userData")) },
+        { type: "separator" },
+        {
+          label: "Quit PlayMe",
+          click: () => {
+            isQuitting = true;
+            app.quit();
+          },
+        },
+      ])
+    );
+  } catch {
+    // Tray may be unavailable on minimal desktop environments
+  }
+}
+
+ipcMain.handle("playme:open-external", async (_event, rawUrl) => {
+  if (typeof rawUrl !== "string") return false;
+  if (!/^https?:\/\//i.test(rawUrl)) return false;
+  await shell.openExternal(rawUrl);
+  return true;
+});
+
+ipcMain.handle("playme:app-info", () => ({
+  version: app.getVersion(),
+  platform: process.platform,
+  arch: process.arch,
+  isPackaged: app.isPackaged,
+}));
 
 function isPortAvailable(port) {
   return new Promise((resolve) => {
@@ -146,8 +226,9 @@ function startBackendServer(port) {
       ? packagedDistDir
       : path.join(__dirname, "..", "dist");
 
-  const packagedYtDlp = path.join(process.resourcesPath || "", "bin", "yt-dlp");
-  const devYtDlp = path.join(__dirname, "..", "node_modules", "youtube-dl-exec", "bin", "yt-dlp");
+  const ytDlpFile = process.platform === "win32" ? "yt-dlp.exe" : "yt-dlp";
+  const packagedYtDlp = path.join(process.resourcesPath || "", "bin", ytDlpFile);
+  const devYtDlp = path.join(__dirname, "..", "node_modules", "youtube-dl-exec", "bin", ytDlpFile);
   const ytDlpPath = fs.existsSync(packagedYtDlp) ? packagedYtDlp : devYtDlp;
 
   const env = {
@@ -342,7 +423,13 @@ function isAuthPopupUrl(rawUrl) {
     // Ensure Google OAuth popup uses a standard Chromium user-agent without "Electron/..."
     mainWindow.webContents.on("did-create-window", (popupWindow) => {
       const chromeVer = process.versions.chrome || "130.0.0.0";
-      const standardUa = `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chromeVer} Safari/537.36`;
+      const platformToken =
+        process.platform === "win32"
+          ? "Windows NT 10.0; Win64; x64"
+          : process.platform === "darwin"
+          ? "Macintosh; Intel Mac OS X 10_15_7"
+          : "X11; Linux x86_64";
+      const standardUa = `Mozilla/5.0 (${platformToken}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chromeVer} Safari/537.36`;
       popupWindow.webContents.setUserAgent(standardUa);
     });
 
@@ -389,6 +476,7 @@ if (!gotLock) {
 
   app.whenReady().then(() => {
     createWindow();
+    createAppTray();
     app.on("activate", () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow();
     });
@@ -397,6 +485,10 @@ if (!gotLock) {
 
 app.on("before-quit", () => {
   isQuitting = true;
+  if (tray) {
+    tray.destroy();
+    tray = null;
+  }
   stopBackendServer();
 });
 

@@ -8,7 +8,8 @@ import { useAudioPlayer } from './AudioPlayerContext';
 import { Track } from '../types';
 import { searchLiveMusicEvents, searchYoutubeMusic, getYoutubeApiKey } from '../lib/youtube';
 import { ScrollContainer } from './ScrollContainer';
-import { MusicHubView } from './MusicHubView';
+import { PlayMeDiscoverHub } from './PlayMeDiscoverHub';
+import { SongActionsMenu } from './SongActionsMenu';
 import {
   Search,
   Radio,
@@ -50,13 +51,68 @@ interface PodcastHost {
   searchQueryOverride?: string;
 }
 
+function parseSubscriberCount(raw?: string): number {
+  if (!raw) return 0;
+  const cleaned = String(raw).toUpperCase().replace(/,/g, '').replace(/SUBSCRIBERS?/g, '').trim();
+  const match = cleaned.match(/([\d.]+)\s*([KMB]?)/);
+  if (!match) return 0;
+  const num = parseFloat(match[1]);
+  if (!Number.isFinite(num)) return 0;
+  const unit = match[2];
+  if (unit === 'B') return num * 1_000_000_000;
+  if (unit === 'M') return num * 1_000_000;
+  if (unit === 'K') return num * 1_000;
+  return num;
+}
+
 const TOP_HOSTS: PodcastHost[] = [
-  { name: 'Warren Buffett', initials: 'WB', gradient: 'from-blue-800 to-slate-900', handle: '@warrenbuffett', fallbackSubscribers: '3.5M', searchQueryOverride: 'Warren Buffett investing letters finance' },
-  { name: 'Nikhil Kamath', initials: 'NK', gradient: 'from-emerald-700 to-teal-600', handle: '@nikhil.kamath', fallbackSubscribers: '1.4M', searchQueryOverride: 'Nikhil Kamath WTF is podcast entrepreneur' },
-  { name: 'CA Rachana Ranade', initials: 'RR', gradient: 'from-pink-700 to-pink-950', handle: '@carachanaranade', fallbackSubscribers: '4.8M', searchQueryOverride: 'CA Rachana Ranade stock market lectures for beginners' },
-  { name: 'Ray Dalio', initials: 'RD', gradient: 'from-red-900 to-red-950', handle: '@raydalio', fallbackSubscribers: '1.8M', searchQueryOverride: 'Ray Dalio principles economy investing' },
-  { name: 'Mark Minervini', initials: 'MM', gradient: 'from-rose-900 to-rose-950', handle: '@markminervini', fallbackSubscribers: '400K', searchQueryOverride: 'Mark Minervini trading stocks VCP pattern' },
-  { name: 'Ranveer Allahbadia', initials: 'RA', gradient: 'from-red-700 to-rose-600', handle: '@beerbiceps', fallbackSubscribers: '11.1M' }
+  { name: 'Raj Shamani', initials: 'RS', gradient: 'from-blue-700 to-cyan-600', handle: '@rajshamani', fallbackSubscribers: '23.9M', searchQueryOverride: 'Figuring Out Raj Shamani full podcast' },
+  { name: 'Steven Bartlett', initials: 'SB', gradient: 'from-amber-700 to-yellow-600', handle: '@TheDiaryOfACEO', fallbackSubscribers: '22.7M', searchQueryOverride: 'The Diary Of A CEO Steven Bartlett full podcast' },
+  { name: 'Joe Rogan', initials: 'JR', gradient: 'from-orange-700 to-red-600', handle: '@joerogan', fallbackSubscribers: '21.2M', searchQueryOverride: 'Joe Rogan Experience full podcast' },
+  { name: 'Jordan Peterson', initials: 'JP', gradient: 'from-red-800 to-orange-700', handle: '@JordanBPeterson', fallbackSubscribers: '8.8M', searchQueryOverride: 'Jordan Peterson full podcast interview' },
+  { name: 'Ranveer Allahbadia', initials: 'RA', gradient: 'from-red-700 to-rose-600', handle: '@beerbiceps', fallbackSubscribers: '8.2M', searchQueryOverride: 'The Ranveer Show TRS full podcast' },
+  { name: 'Andrew Huberman', initials: 'AH', gradient: 'from-indigo-700 to-purple-600', handle: '@hubermanlab', fallbackSubscribers: '8.1M', searchQueryOverride: 'Huberman Lab full podcast science' },
+  { name: 'Patrick Bet-David', initials: 'PB', gradient: 'from-zinc-700 to-neutral-800', handle: '@valuetainment', fallbackSubscribers: '7.2M', searchQueryOverride: 'PBD Podcast Patrick Bet-David full episode' },
+  { name: 'Shawn Ryan', initials: 'SR', gradient: 'from-slate-800 to-stone-950', handle: '@ShawnRyanShow', fallbackSubscribers: '6.8M', searchQueryOverride: 'Shawn Ryan Show full podcast' },
+  { name: 'Lewis Howes', initials: 'LH', gradient: 'from-teal-700 to-emerald-600', handle: '@lewishowes', fallbackSubscribers: '5.1M', searchQueryOverride: 'School of Greatness Lewis Howes full podcast' },
+  { name: 'Lex Fridman', initials: 'LF', gradient: 'from-slate-700 to-zinc-900', handle: '@lexfridman', fallbackSubscribers: '5.1M', searchQueryOverride: 'Lex Fridman Podcast full episode' },
+  { name: 'Jay Shetty', initials: 'JS', gradient: 'from-purple-700 to-fuchsia-600', handle: '@JayShetty', fallbackSubscribers: '4.9M', searchQueryOverride: 'On Purpose Jay Shetty full podcast' },
+  { name: 'Theo Von', initials: 'TV', gradient: 'from-amber-800 to-stone-900', handle: '@TheoVon', fallbackSubscribers: '4.9M', searchQueryOverride: 'This Past Weekend Theo Von full podcast' },
+  { name: 'Tom Bilyeu', initials: 'TB', gradient: 'from-rose-700 to-pink-600', handle: '@TomBilyeu', fallbackSubscribers: '4.6M', searchQueryOverride: 'Impact Theory Tom Bilyeu full podcast' },
+  { name: 'Chris Williamson', initials: 'CW', gradient: 'from-fuchsia-700 to-pink-600', handle: '@ChrisWillx', fallbackSubscribers: '4.6M', searchQueryOverride: 'Modern Wisdom Chris Williamson full podcast' },
+  { name: 'Nikhil Kamath', initials: 'NK', gradient: 'from-emerald-700 to-teal-600', handle: '@nikhil.kamath', fallbackSubscribers: '2.4M', searchQueryOverride: 'Nikhil Kamath WTF is podcast entrepreneur' },
+  { name: 'Alex Cooper', initials: 'AC', gradient: 'from-pink-600 to-rose-500', handle: '@callherdaddy', fallbackSubscribers: '2.3M', searchQueryOverride: 'Call Her Daddy Alex Cooper full podcast' },
+];
+
+const CONCERT_GLOBAL_ICONS: PodcastHost[] = [
+  { name: 'Coldplay', initials: 'CP', gradient: 'from-sky-600 to-indigo-700', handle: '@coldplay', fallbackSubscribers: '27M' },
+  { name: 'Ed Sheeran', initials: 'ES', gradient: 'from-orange-600 to-amber-700', handle: '@EdSheeran', fallbackSubscribers: '55M' },
+  { name: 'The Weeknd', initials: 'TW', gradient: 'from-rose-700 to-purple-900', handle: '@TheWeeknd', fallbackSubscribers: '36M' },
+  { name: 'Bruno Mars', initials: 'BM', gradient: 'from-amber-600 to-red-700', handle: '@brunomars', fallbackSubscribers: '38M' },
+  { name: 'Billie Eilish', initials: 'BE', gradient: 'from-emerald-700 to-slate-900', handle: '@BillieEilish', fallbackSubscribers: '53M' },
+  { name: 'Linkin Park', initials: 'LP', gradient: 'from-zinc-700 to-neutral-900', handle: '@LinkinPark', fallbackSubscribers: '22M' },
+  { name: 'Metallica', initials: 'MT', gradient: 'from-slate-800 to-zinc-950', handle: '@metallica', fallbackSubscribers: '11M' },
+  { name: 'Queen', initials: 'QN', gradient: 'from-yellow-700 to-amber-900', handle: '@Queen', fallbackSubscribers: '18M' },
+  { name: 'Travis Scott', initials: 'TS', gradient: 'from-stone-700 to-amber-950', handle: '@TravisScottXX', fallbackSubscribers: '19M' },
+];
+
+const CONCERT_INDIAN_LEGENDS: PodcastHost[] = [
+  { name: 'Arijit Singh', initials: 'AS', gradient: 'from-pink-600 to-purple-700', handle: '@ArijitSingh', fallbackSubscribers: '14M' },
+  { name: 'A.R. Rahman', initials: 'AR', gradient: 'from-cyan-700 to-blue-900', handle: '@ARRahman', fallbackSubscribers: '6.5M' },
+  { name: 'Diljit Dosanjh', initials: 'DD', gradient: 'from-amber-600 to-orange-700', handle: '@diljitdosanjh', fallbackSubscribers: '4.5M' },
+  { name: 'Shreya Ghoshal', initials: 'SG', gradient: 'from-fuchsia-600 to-rose-700', handle: '@ShreyaGhoshalOfficial', fallbackSubscribers: '3.5M' },
+  { name: 'Sonu Nigam', initials: 'SN', gradient: 'from-indigo-600 to-violet-800', handle: '@SonuNigamOfficial', fallbackSubscribers: '2.2M' },
+  { name: 'AP Dhillon', initials: 'AP', gradient: 'from-slate-700 to-rose-900', handle: '@APDHILLON', fallbackSubscribers: '3.5M' },
+  { name: 'Karan Aujla', initials: 'KA', gradient: 'from-emerald-700 to-teal-900', handle: '@KaranAujlaOfficial', fallbackSubscribers: '4M' },
+];
+
+const CONCERT_FESTIVALS: PodcastHost[] = [
+  { name: 'Tomorrowland', initials: 'TL', gradient: 'from-purple-600 to-pink-600', handle: '@Tomorrowland', fallbackSubscribers: '11M' },
+  { name: 'Coachella', initials: 'CH', gradient: 'from-orange-500 to-fuchsia-600', handle: '@coachella', fallbackSubscribers: '3.5M' },
+  { name: 'NPR Tiny Desk', initials: 'TD', gradient: 'from-sky-700 to-blue-900', handle: '@nprmusic', fallbackSubscribers: '11M' },
+  { name: 'Coke Studio', initials: 'CS', gradient: 'from-red-600 to-rose-800', handle: '@cokestudio', fallbackSubscribers: '16M' },
+  { name: 'Ultra Music Fest', initials: 'UM', gradient: 'from-cyan-600 to-indigo-700', handle: '@UMFTV', fallbackSubscribers: '4.5M' },
+  { name: 'Lollapalooza', initials: 'LL', gradient: 'from-teal-600 to-emerald-800', handle: '@lollapalooza', fallbackSubscribers: '750K' },
 ];
 
 const GLOBAL_HOSTS: PodcastHost[] = [
@@ -98,7 +154,9 @@ const GLOBAL_HOSTS: PodcastHost[] = [
   { name: 'Peter Attia', initials: 'PA', gradient: 'from-violet-700 to-indigo-600', handle: '@peterattia', fallbackSubscribers: '650K' },
   { name: 'Jordan Peterson', initials: 'JP', gradient: 'from-red-800 to-orange-700', handle: '@jordanpeterson', fallbackSubscribers: '8.1M' },
   { name: 'Tom Bilyeu', initials: 'TB', gradient: 'from-rose-700 to-pink-600', handle: '@tombilyeu', fallbackSubscribers: '4.5M' },
-  { name: 'Gary Vaynerchuk', initials: 'GV', gradient: 'from-yellow-700 to-amber-600', handle: '@garyvee', fallbackSubscribers: '4.4M' }
+  { name: 'Gary Vaynerchuk', initials: 'GV', gradient: 'from-yellow-700 to-amber-600', handle: '@garyvee', fallbackSubscribers: '4.4M' },
+  { name: 'Theo Von', initials: 'TV', gradient: 'from-amber-800 to-stone-900', handle: '@TheoVon', fallbackSubscribers: '3.9M', searchQueryOverride: 'This Past Weekend Theo Von full podcast' },
+  { name: 'Shawn Ryan', initials: 'SR', gradient: 'from-slate-800 to-stone-950', handle: '@ShawnRyanShow', fallbackSubscribers: '3.8M', searchQueryOverride: 'Shawn Ryan Show full podcast' },
 ];
 
 const INDIAN_HOSTS: PodcastHost[] = [
@@ -288,6 +346,7 @@ export const LiveStageView: React.FC = () => {
     playTrack,
     currentTrack,
     isPlaying,
+    togglePlay,
     toggleFavorite,
     isFavorite
   } = useAudioPlayer();
@@ -340,6 +399,12 @@ export const LiveStageView: React.FC = () => {
   // Live DP & Subscriber cached state
   const [cachedHostDetails, setCachedHostDetails] = useState<Record<string, { dpUrl: string; subscribers: string; channelId?: string }>>({});
 
+  // Live latest-by-genre episodes + World #1 most-watched podcast episode
+  const [liveCategoryEpisodes, setLiveCategoryEpisodes] = useState<any[]>([]);
+  const [isLoadingCategoryEpisodes, setIsLoadingCategoryEpisodes] = useState(false);
+  const [categoryRefreshTick, setCategoryRefreshTick] = useState(0);
+  const [worldTopPodcast, setWorldTopPodcast] = useState<any | null>(null);
+
   // Podcast categories filter
   const [selectedPodcastCategory, setSelectedPodcastCategory] = useState<string>('all');
 
@@ -347,7 +412,15 @@ export const LiveStageView: React.FC = () => {
   const [customPodcasts, setCustomPodcasts] = useState<Track[]>([]);
   
   // Concert live feed states
-  const [activeFilter, setActiveFilter] = useState<'all' | 'live' | 'concert' | 'festival' | 'acoustic'>('all');
+  const [activeFilter, setActiveFilter] = useState<'all' | 'iconic' | 'live' | 'concert' | 'festival' | 'acoustic'>('all');
+  const [concertGroup, setConcertGroup] = useState<'global' | 'indian' | 'festivals'>('global');
+  const [selectedConcertIcon, setSelectedConcertIcon] = useState<string | null>(null);
+  const [concertIconDetails, setConcertIconDetails] = useState<Record<string, { dpUrl: string; subscribers: string }>>({});
+  const [worldTopConcert, setWorldTopConcert] = useState<any | null>(null);
+  const [concertFeed, setConcertFeed] = useState<any[]>([]);
+  const [isLoadingConcertFeed, setIsLoadingConcertFeed] = useState(false);
+  const [concertRefreshTick, setConcertRefreshTick] = useState(0);
+  const [concertManualSearchActive, setConcertManualSearchActive] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearching, setIsSearching] = useState(false);
   const [searchResults, setSearchResults] = useState<Track[]>([]);
@@ -380,10 +453,20 @@ export const LiveStageView: React.FC = () => {
     }
   }, []);
 
-  // Pick active host directory group
-  const activeHosts = 
-    (hostGroup === 'global' ? GLOBAL_HOSTS :
-     hostGroup === 'indian' ? INDIAN_HOSTS : TOP_HOSTS) || [];
+  // Pick active host directory group & ALWAYS sort strictly by real subscriber rank (highest = #1)
+  const activeHosts = React.useMemo(() => {
+    const raw =
+      hostGroup === 'global'
+        ? GLOBAL_HOSTS
+        : hostGroup === 'indian'
+          ? INDIAN_HOSTS
+          : TOP_HOSTS;
+    return [...raw].sort((a, b) => {
+      const aCount = parseSubscriberCount(cachedHostDetails[a.name]?.subscribers || a.fallbackSubscribers);
+      const bCount = parseSubscriberCount(cachedHostDetails[b.name]?.subscribers || b.fallbackSubscribers);
+      return bCount - aCount;
+    });
+  }, [hostGroup, cachedHostDetails]);
 
   // Fetch live YouTube details (avatar + subscriber counts) and cache them
   const fetchLiveChannelDetails = async (hostName: string) => {
@@ -434,20 +517,175 @@ export const LiveStageView: React.FC = () => {
     }
   };
 
-  // Background resolver sequence for the active directory host group (sequential calls)
-  useEffect(() => {
-    const apiKey = getYoutubeApiKey();
-    if (!apiKey) return;
-
-    activeHosts.forEach((host, idx) => {
-      if (!cachedHostDetails[host.name]) {
-        const timer = setTimeout(() => {
-          fetchLiveChannelDetails(host.name);
-        }, idx * 800); // space requests by 800ms
-        return () => clearTimeout(timer);
-      }
+  // Ranked concert performers & festivals (sorted descending by live subscriber count)
+  const activeConcertIcons = React.useMemo(() => {
+    const raw =
+      concertGroup === 'indian'
+        ? CONCERT_INDIAN_LEGENDS
+        : concertGroup === 'festivals'
+          ? CONCERT_FESTIVALS
+          : CONCERT_GLOBAL_ICONS;
+    return [...raw].sort((a, b) => {
+      const aCount = parseSubscriberCount(concertIconDetails[a.name]?.subscribers || a.fallbackSubscribers);
+      const bCount = parseSubscriberCount(concertIconDetails[b.name]?.subscribers || b.fallbackSubscribers);
+      return bCount - aCount;
     });
-  }, [hostGroup, activeHosts]);
+  }, [concertGroup, concertIconDetails]);
+
+  // Fetch World #1 All-Time Most-Watched Full Concert when entering Concert Stage
+  useEffect(() => {
+    if (stageMode !== 'concert' || worldTopConcert) return;
+    let active = true;
+    fetch('/api/concerts/world-top')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (active && d?.featured) setWorldTopConcert(d.featured);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [stageMode, worldTopConcert]);
+
+  // Resolve real YouTube DPs & subscriber counts for concert icons (reusing keyless /api/podcasts/resolve-hosts)
+  const resolvedConcertGroupsRef = React.useRef<Record<string, boolean>>({});
+  useEffect(() => {
+    if (stageMode !== 'concert') return;
+    if (resolvedConcertGroupsRef.current[concertGroup]) return;
+    resolvedConcertGroupsRef.current[concertGroup] = true;
+
+    const rawGroup =
+      concertGroup === 'indian'
+        ? CONCERT_INDIAN_LEGENDS
+        : concertGroup === 'festivals'
+          ? CONCERT_FESTIVALS
+          : CONCERT_GLOBAL_ICONS;
+    fetch('/api/podcasts/resolve-hosts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ hosts: rawGroup.map((h) => ({ name: h.name, handle: h.handle })) }),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        const map = d?.hosts;
+        if (!map || typeof map !== 'object') return;
+        setConcertIconDetails((prev) => {
+          const next = { ...prev };
+          for (const [name, info] of Object.entries<any>(map)) {
+            if (!info) continue;
+            next[name] = {
+              dpUrl: info.dpUrl || prev[name]?.dpUrl || '',
+              subscribers: info.subscribers || prev[name]?.subscribers || '',
+            };
+          }
+          return next;
+        });
+      })
+      .catch(() => {
+        resolvedConcertGroupsRef.current[concertGroup] = false;
+      });
+  }, [stageMode, concertGroup]);
+
+  // Load keyless live full-concert feed whenever filter, artist circle, or refresh changes
+  useEffect(() => {
+    if (stageMode !== 'concert' || concertManualSearchActive) return;
+    let cancelled = false;
+    setIsLoadingConcertFeed(true);
+    const params = new URLSearchParams({ filter: activeFilter });
+    if (selectedConcertIcon) params.set('artist', selectedConcertIcon);
+    if (concertRefreshTick > 0) params.set('refresh', '1');
+    fetch(`/api/concerts/feed?${params.toString()}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!cancelled && Array.isArray(d?.concerts)) {
+          setConcertFeed(d.concerts);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setIsLoadingConcertFeed(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [stageMode, activeFilter, selectedConcertIcon, concertRefreshTick, concertManualSearchActive]);
+
+  // Fetch World #1 most-watched full podcast episode once on mount
+  useEffect(() => {
+    let active = true;
+    fetch('/api/podcasts/world-top')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (active && d?.featured) setWorldTopPodcast(d.featured);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Fetch latest live episodes whenever the selected genre changes (or user hits Refresh)
+  useEffect(() => {
+    if (selectedHost || podcastSearchFeedResults.length > 0) return;
+    let cancelled = false;
+    setIsLoadingCategoryEpisodes(true);
+    const params = new URLSearchParams({ category: selectedPodcastCategory });
+    if (categoryRefreshTick > 0) params.set('refresh', '1');
+    fetch(`/api/podcasts/latest?${params.toString()}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!cancelled && Array.isArray(d?.episodes)) {
+          setLiveCategoryEpisodes(d.episodes);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setIsLoadingCategoryEpisodes(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedPodcastCategory, categoryRefreshTick, selectedHost, podcastSearchFeedResults.length]);
+
+  // Fetch real live YouTube DPs & real subscriber counts via keyless server endpoint (cached 24h)
+  const resolvedGroupsRef = React.useRef<Record<string, boolean>>({});
+  useEffect(() => {
+    const rawGroup =
+      hostGroup === 'global'
+        ? GLOBAL_HOSTS
+        : hostGroup === 'indian'
+          ? INDIAN_HOSTS
+          : TOP_HOSTS;
+    if (resolvedGroupsRef.current[hostGroup]) return;
+    resolvedGroupsRef.current[hostGroup] = true;
+
+    const payload = rawGroup.map((h) => ({ name: h.name, handle: h.handle }));
+    fetch('/api/podcasts/resolve-hosts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ hosts: payload }),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        const map = d?.hosts;
+        if (!map || typeof map !== 'object') return;
+        setCachedHostDetails((prev) => {
+          const next = { ...prev };
+          for (const [name, info] of Object.entries<any>(map)) {
+            if (!info) continue;
+            next[name] = {
+              dpUrl: info.dpUrl || prev[name]?.dpUrl || '',
+              subscribers: info.subscribers || prev[name]?.subscribers || '',
+              channelId: prev[name]?.channelId,
+            };
+          }
+          return next;
+        });
+      })
+      .catch(() => {
+        resolvedGroupsRef.current[hostGroup] = false;
+      });
+  }, [hostGroup]);
 
   // Load Concert stage results when filter changes
   useEffect(() => {
@@ -790,170 +1028,291 @@ export const LiveStageView: React.FC = () => {
   ];
 
   return (
-    <div id="live-stage-feed" className="px-4 md:px-8 py-6 max-w-7xl mx-auto flex flex-col gap-8 pb-24 select-none">
+    <div id="live-stage-feed" className="px-3 sm:px-5 md:px-8 py-5 md:py-6 max-w-[1520px] mx-auto w-full flex flex-col gap-6 md:gap-8 pb-32 select-none">
       
       {/* Sub-tab switcher: Podcast Hub vs Music Hub vs Digital Concert Stage */}
-      <div className="flex justify-center border-b border-white/5 pb-4">
-        <div className="flex bg-black/40 border border-white/10 rounded-full p-1 gap-1.5 shadow-2xl backdrop-blur-md flex-wrap justify-center">
+      <div className="flex justify-center border-b border-white/5 pb-3 md:pb-4">
+        <div className="flex bg-black/40 border border-white/10 rounded-full p-1 gap-1 md:gap-1.5 shadow-2xl backdrop-blur-md flex-nowrap overflow-x-auto max-w-full scrollbar-none">
           <button
             onClick={() => { setStageMode('music'); setSelectedMusicChannel(null); setMusicSearchFeedResults([]); setMusicSearchQuery(''); }}
-            className={`px-5 py-2 rounded-full font-bold text-xs md:text-sm tracking-wide transition-all duration-300 cursor-pointer select-none uppercase flex items-center gap-2 ${
+            className={`px-3.5 md:px-5 py-1.5 md:py-2 rounded-full font-bold text-[11px] md:text-sm tracking-wide transition-all duration-300 cursor-pointer select-none uppercase flex items-center gap-1.5 md:gap-2 whitespace-nowrap shrink-0 ${
               stageMode === 'music'
-                ? 'bg-gradient-to-r from-violet-500 to-fuchsia-500 text-white shadow-lg shadow-violet-500/25 scale-[1.03]'
+                ? 'bg-gradient-to-r from-violet-500 to-fuchsia-500 text-white shadow-lg shadow-violet-500/25 scale-[1.02]'
                 : 'text-gray-400 hover:text-white'
             }`}
           >
-            <Music2 size={14} className={stageMode === 'music' ? 'animate-bounce' : ''} style={{ animationDuration: '2s' }} />
-            <span>Music Hub</span>
+            <Compass size={13} className={stageMode === 'music' ? 'animate-pulse' : ''} />
+            <span className="md:hidden">Discover</span>
+            <span className="hidden md:inline">PlayMe Discover</span>
           </button>
           <button
             onClick={() => setStageMode('podcast')}
-            className={`px-5 py-2 rounded-full font-bold text-xs md:text-sm tracking-wide transition-all duration-300 cursor-pointer select-none uppercase flex items-center gap-2 ${
+            className={`px-3.5 md:px-5 py-1.5 md:py-2 rounded-full font-bold text-[11px] md:text-sm tracking-wide transition-all duration-300 cursor-pointer select-none uppercase flex items-center gap-1.5 md:gap-2 whitespace-nowrap shrink-0 ${
               stageMode === 'podcast'
-                ? 'bg-gradient-to-r from-pink-500 to-rose-500 text-white shadow-lg shadow-pink-500/25 scale-[1.03]'
+                ? 'bg-gradient-to-r from-pink-500 to-rose-500 text-white shadow-lg shadow-pink-500/25 scale-[1.02]'
                 : 'text-gray-400 hover:text-white'
             }`}
           >
-            <Compass size={14} className={stageMode === 'podcast' ? 'animate-spin-slow' : ''} />
-            <span>Podcast Hub</span>
+            <Compass size={13} className={stageMode === 'podcast' ? 'animate-spin-slow' : ''} />
+            <span className="md:hidden">Podcasts</span>
+            <span className="hidden md:inline">Podcast Hub</span>
           </button>
           <button
             onClick={() => setStageMode('concert')}
-            className={`px-5 py-2 rounded-full font-bold text-xs md:text-sm tracking-wide transition-all duration-300 cursor-pointer select-none uppercase flex items-center gap-2 ${
+            className={`px-3.5 md:px-5 py-1.5 md:py-2 rounded-full font-bold text-[11px] md:text-sm tracking-wide transition-all duration-300 cursor-pointer select-none uppercase flex items-center gap-1.5 md:gap-2 whitespace-nowrap shrink-0 ${
               stageMode === 'concert'
-                ? 'bg-gradient-to-r from-pink-500 to-rose-500 text-white shadow-lg shadow-pink-500/25 scale-[1.03]'
+                ? 'bg-gradient-to-r from-pink-500 to-rose-500 text-white shadow-lg shadow-pink-500/25 scale-[1.02]'
                 : 'text-gray-400 hover:text-white'
             }`}
           >
-            <Tv size={14} />
-            <span>Digital Concert Stage</span>
+            <Tv size={13} />
+            <span className="md:hidden">Concerts</span>
+            <span className="hidden md:inline">Digital Concert Stage</span>
           </button>
         </div>
       </div>
 
       {stageMode === 'podcast' ? (
         // ==========================================
-        // 🎙️ PODCAST HUB (DEFAULT / PRIMARY VIEW)
+        // 🎙️ PODCAST HUB (COMPACT, BALANCED & TRUE RANKED)
         // ==========================================
-        <div className="flex flex-col gap-8 animate-fade-in">
-          {/* Immersive Podcast Hero Banner */}
-          <section 
-            id="podcast-hub-hero"
-            className="relative rounded-3xl overflow-hidden p-8 md:p-12 border border-white/5 bg-gradient-to-r from-[#201418] via-[#121319] to-[#0c0d0f] flex flex-col md:flex-row items-center justify-between gap-8 shadow-2xl"
-          >
-            <div className="absolute top-0 right-0 w-80 h-80 bg-pink-500/5 rounded-full hidden md:block blur-[80px] pointer-events-none" />
-            <div className="absolute -bottom-10 -left-10 w-64 h-64 bg-[#00f2ff]/5 rounded-full hidden md:block blur-[70px] pointer-events-none" />
+        <div className="flex flex-col gap-5 pb-28 animate-fade-in">
+          {/* Compact 2-Column Hero Strip: Title + Search on Left, World #1 Most-Watched Podcast on Right */}
+          {(() => {
+            const featuredEpisode =
+              (podcastSearchFeedResults.length > 0 ? podcastSearchFeedResults[0] : null) ||
+              (selectedHost && podcastSearchResults.length > 0 ? podcastSearchResults[0] : null) ||
+              worldTopPodcast ||
+              liveCategoryEpisodes[0] ||
+              filteredLocalPodcasts[0] ||
+              null;
+            const isWorldTop = featuredEpisode && worldTopPodcast && featuredEpisode.id === worldTopPodcast.id && !selectedHost && podcastSearchFeedResults.length === 0;
+            const featuredList =
+              podcastSearchFeedResults.length > 0
+                ? podcastSearchFeedResults
+                : selectedHost && podcastSearchResults.length > 0
+                  ? podcastSearchResults
+                  : [featuredEpisode, ...liveCategoryEpisodes].filter(Boolean);
+            const isFeaturedPlaying = !!(featuredEpisode && currentTrack?.id === featuredEpisode.id && isPlaying);
+            const featSec = Number(featuredEpisode?.duration) || 0;
+            const featDur = featSec >= 3600 ? `${Math.floor(featSec / 3600)}h ${Math.floor((featSec % 3600) / 60)}m` : featSec > 0 ? `${Math.floor(featSec / 60)}m` : '';
 
-            <div className="max-w-2xl relative z-10">
-              <span className="uppercase tracking-widest text-[9px] font-mono font-bold text-[#00f2ff] bg-[#00f2ff]/10 px-3 py-1 rounded-full border border-[#00f2ff]/20">
-                Premium Audio Experiences
-              </span>
-              <h2 className="font-headline font-semibold text-3xl md:text-5xl text-white tracking-tight leading-tight mt-4">
-                Listen. Discover. <span className="text-pink-500">Grow.</span>
-              </h2>
-              <p className="text-gray-400 font-sans text-xs md:text-sm mt-3.5 leading-relaxed max-w-lg">
-                Dive deep into captivating conversations, untold stories, and fresh perspectives from top creators. Select a podcast below to instantly stream high-fidelity episodes and broaden your horizons.
-              </p>
-            </div>
-          </section>
+            return (
+              <section
+                id="podcast-hub-hero"
+                className="relative rounded-3xl overflow-hidden p-5 md:p-6 border border-white/10 bg-gradient-to-r from-[#22121a] via-[#131018] to-[#0f0c14] flex flex-col lg:flex-row lg:items-center justify-between gap-5 shadow-2xl"
+              >
+                <div className="absolute -top-16 right-10 w-64 h-64 bg-pink-500/10 rounded-full blur-[80px] pointer-events-none" />
+                <div className="absolute -bottom-14 -left-10 w-56 h-56 bg-[#00f2ff]/10 rounded-full blur-[70px] pointer-events-none" />
 
-          {/* Podcast Channels Directory - Glassy & Transparent */}
-          <section className="flex flex-col gap-5 bg-transparent p-0 select-none">
-            <div className="flex justify-center md:justify-end pb-1.5 border-b border-white/5">
+                {/* Left: Tight Headline + Inline Search */}
+                <div className="relative z-10 flex-1 min-w-0 space-y-3">
+                  <div className="flex items-center gap-2.5 flex-wrap">
+                    <span className="uppercase tracking-widest text-[9px] font-mono font-bold text-[#00f2ff] bg-[#00f2ff]/10 px-2.5 py-0.5 rounded-full border border-[#00f2ff]/20">
+                      Podcast Hub
+                    </span>
+                    <span className="text-[11px] text-white/45 font-medium">
+                      Top ranked creators & live episodes
+                    </span>
+                  </div>
+
+                  <h2 className="font-headline font-extrabold text-2xl md:text-4xl text-white tracking-tight leading-tight">
+                    Listen. Discover. <span className="text-pink-500">Grow.</span>
+                  </h2>
+
+                  <form onSubmit={handlePodcastSearchSubmit} className="flex gap-2 w-full max-w-lg select-none pt-0.5">
+                    <div className="relative flex-1">
+                      <input
+                        type="text"
+                        placeholder="Search podcasts, hosts, or topics..."
+                        value={podcastSearchQuery}
+                        onChange={(e) => setPodcastSearchQuery(e.target.value)}
+                        className="w-full pl-9 pr-4 py-2 rounded-full bg-white/[0.06] border border-white/12 text-xs text-white focus:outline-hidden focus:border-pink-400/60 font-medium placeholder-white/40 backdrop-blur-md transition-colors"
+                      />
+                      <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-white/40" size={14} />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={isPodcastSearching}
+                      className="px-5 py-2 rounded-full bg-gradient-to-r from-pink-500 to-rose-500 hover:brightness-110 text-white font-semibold text-xs tracking-wide transition-all cursor-pointer flex items-center gap-1.5 shrink-0 shadow-lg shadow-pink-500/20"
+                    >
+                      {isPodcastSearching ? <Loader2 size={12} className="animate-spin" /> : <Search size={12} />}
+                      <span>Search</span>
+                    </button>
+                  </form>
+                </div>
+
+                {/* Right: World #1 Most-Watched Podcast Episode Card */}
+                {featuredEpisode && (
+                  <div
+                    onClick={() => {
+                      if (currentTrack?.id === featuredEpisode.id) togglePlay();
+                      else playTrack(featuredEpisode, featuredList);
+                    }}
+                    className="relative z-10 w-full lg:w-[370px] xl:w-[410px] shrink-0 rounded-2xl bg-black/45 hover:bg-black/60 border border-white/12 p-3 flex items-center gap-3.5 cursor-pointer transition-all group shadow-xl"
+                  >
+                    <div className="relative w-32 sm:w-36 aspect-video rounded-xl overflow-hidden shrink-0 bg-white/5">
+                      <img
+                        src={featuredEpisode.coverUrl}
+                        alt={featuredEpisode.title}
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                        referrerPolicy="no-referrer"
+                      />
+                      <div className="absolute inset-0 bg-black/35 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
+                        <div className="w-9 h-9 rounded-full bg-pink-500 text-white flex items-center justify-center shadow-lg">
+                          {isFeaturedPlaying ? <Pause size={14} className="fill-current" /> : <Play size={14} className="fill-current ml-0.5" />}
+                        </div>
+                      </div>
+                      {featDur && (
+                        <span className="absolute bottom-1.5 right-1.5 bg-black/80 px-1.5 py-0.5 rounded text-[9px] font-mono text-white/90 font-bold">
+                          {featDur}
+                        </span>
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <span className={`inline-flex items-center gap-1 text-[8.5px] font-mono font-black uppercase tracking-wider px-2 py-0.5 rounded-full ${
+                        isWorldTop
+                          ? 'bg-gradient-to-r from-amber-400/25 to-pink-500/25 text-amber-300 border border-amber-400/35'
+                          : 'bg-pink-500/20 text-pink-300 border border-pink-500/30'
+                      }`}>
+                        {isWorldTop ? 'World #1 Most Watched' : 'Featured Episode'}
+                      </span>
+                      <p className="text-xs font-bold text-white line-clamp-2 leading-snug">
+                        {featuredEpisode.title}
+                      </p>
+                      <p className="text-[10.5px] text-white/55 truncate">
+                        {featuredEpisode.artist}
+                        {featuredEpisode.viewsLabel ? ` · ${featuredEpisode.viewsLabel}` : ''}
+                      </p>
+                    </div>
+                  </div>
+                )}
+              </section>
+            );
+          })()}
+
+          {/* Unified Top Ranked Creators Header + Tabs on the SAME Row */}
+          <section className="flex flex-col gap-3 bg-transparent p-0 select-none">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-1.5 border-b border-white/5">
+              <div className="flex items-baseline gap-2.5">
+                <h3 className="text-sm md:text-base font-extrabold text-white tracking-tight">
+                  Top Ranked Podcasters
+                </h3>
+                <span className="text-[9.5px] font-mono uppercase tracking-wider text-white/40">
+                  Ranked by subscribers
+                </span>
+              </div>
+
               {/* Host Group Selection Tabs */}
-              <div className="flex bg-white/[0.03] border border-white/10 rounded-full p-1 select-none gap-1">
+              <div className="flex bg-white/[0.03] border border-white/10 rounded-full p-0.5 select-none gap-0.5 self-start sm:self-auto">
                 <button
                   onClick={() => setHostGroup('top')}
-                  className={`group px-4 py-1.5 rounded-full font-bold text-[9.5px] uppercase transition-all duration-300 cursor-pointer flex items-center gap-1.5 border backdrop-blur-md ${
+                  className={`group px-3.5 py-1 rounded-full font-bold text-[9.5px] uppercase transition-all duration-200 cursor-pointer flex items-center gap-1.5 border ${
                     hostGroup === 'top' 
-                      ? 'bg-[#00f2ff]/20 text-[#00f2ff] border-[#00f2ff]/30 shadow-[0_0_12px_rgba(0,242,255,0.15)]' 
+                      ? 'bg-[#00f2ff]/20 text-[#00f2ff] border-[#00f2ff]/30' 
                       : 'bg-transparent border-transparent text-gray-400 hover:text-white hover:bg-white/[0.08]'
                   }`}
                 >
-                  <Award size={11} className={`transition-all duration-500 group-hover:scale-125 ${hostGroup === 'top' ? 'animate-pulse text-[#00f2ff]' : 'text-gray-400'}`} />
+                  <Award size={11} />
                   <span>Top Picks</span>
                 </button>
                 <button
                   onClick={() => setHostGroup('global')}
-                  className={`group px-4 py-1.5 rounded-full font-bold text-[9.5px] uppercase transition-all duration-300 cursor-pointer flex items-center gap-1.5 border backdrop-blur-md ${
+                  className={`group px-3.5 py-1 rounded-full font-bold text-[9.5px] uppercase transition-all duration-200 cursor-pointer flex items-center gap-1.5 border ${
                     hostGroup === 'global' 
-                      ? 'bg-[#00f2ff]/20 text-[#00f2ff] border-[#00f2ff]/30 shadow-[0_0_12px_rgba(0,242,255,0.15)]' 
+                      ? 'bg-[#00f2ff]/20 text-[#00f2ff] border-[#00f2ff]/30' 
                       : 'bg-transparent border-transparent text-gray-400 hover:text-white hover:bg-white/[0.08]'
                   }`}
                 >
-                  <Globe size={11} className={`transition-all duration-500 group-hover:rotate-[360deg] ${hostGroup === 'global' ? 'animate-spin-slow text-[#00f2ff]' : 'text-gray-400'}`} />
+                  <Globe size={11} />
                   <span>Global</span>
                 </button>
                 <button
                   onClick={() => setHostGroup('indian')}
-                  className={`group px-4 py-1.5 rounded-full font-bold text-[9.5px] uppercase transition-all duration-300 cursor-pointer flex items-center gap-1.5 border backdrop-blur-md ${
+                  className={`group px-3.5 py-1 rounded-full font-bold text-[9.5px] uppercase transition-all duration-200 cursor-pointer flex items-center gap-1.5 border ${
                     hostGroup === 'indian' 
-                      ? 'bg-[#00f2ff]/20 text-[#00f2ff] border-[#00f2ff]/30 shadow-[0_0_12px_rgba(0,242,255,0.15)]' 
+                      ? 'bg-[#00f2ff]/20 text-[#00f2ff] border-[#00f2ff]/30' 
                       : 'bg-transparent border-transparent text-gray-400 hover:text-white hover:bg-white/[0.08]'
                   }`}
                 >
-                  <MapPin size={11} className={`transition-all duration-500 group-hover:translate-y-[-2px] ${hostGroup === 'indian' ? 'animate-bounce text-[#00f2ff]' : 'text-gray-400'}`} />
+                  <MapPin size={11} />
                   <span>Indian</span>
                 </button>
               </div>
             </div>
 
-            {/* Horizontal Scroll of Circular Host Avatars (Instagram Story style) */}
-            <ScrollContainer gapClass="gap-5" className="w-full">
-              {activeHosts.map((host) => {
+            {/* Horizontal Scroll of True-Ranked Circular Host Avatars */}
+            <ScrollContainer gapClass="gap-4 md:gap-5" className="w-full">
+              {activeHosts.map((host, idx) => {
+                const rank = idx + 1;
                 const isActive = selectedHost === host.name;
                 const liveDetails = cachedHostDetails[host.name];
+                const rankBadgeClass =
+                  rank === 1
+                    ? 'bg-gradient-to-br from-amber-300 to-yellow-500 text-black'
+                    : rank === 2
+                      ? 'bg-gradient-to-br from-slate-200 to-gray-400 text-black'
+                      : rank === 3
+                        ? 'bg-gradient-to-br from-orange-400 to-amber-700 text-white'
+                        : 'bg-[#120d16]/95 text-white/85 border border-white/20';
+
                 return (
                   <div
                     key={host.name}
                     onClick={() => setSelectedHost(isActive ? null : host.name)}
-                    className="flex flex-col items-center gap-2 cursor-pointer shrink-0 group select-none relative pb-1"
+                    className="flex flex-col items-center gap-1.5 cursor-pointer shrink-0 group select-none relative pt-1 pb-0.5"
                   >
-                    {/* Instagram Story Gradient Ring Frame */}
-                    <div className={`rounded-full p-[2px] transition-all duration-500 shadow-md ${
-                      isActive 
-                        ? 'bg-gradient-to-tr from-[#00f2ff] via-pink-500 to-[#ec4899] scale-105 shadow-[0_0_15px_rgba(0,242,255,0.3)] animate-pulse' 
-                        : 'bg-white/10 group-hover:bg-gradient-to-tr group-hover:from-[#00f2ff] group-hover:via-pink-500 group-hover:to-[#ec4899] group-hover:scale-105'
-                    }`}>
-                      {/* Black inner border spacer (just like real Instagram Stories) */}
-                      <div className="rounded-full p-[2.5px] bg-[#0c0d0f] flex items-center justify-center">
-                        {/* Avatar Image Frame */}
-                        <div className={`w-12 h-12 md:w-14 md:h-14 rounded-full flex items-center justify-center overflow-hidden border border-white/5 relative bg-gradient-to-tr ${host.gradient}`}>
-                          <img 
-                            src={liveDetails?.dpUrl || host.dpUrl || `/api/youtube/channel-avatar?handle=${encodeURIComponent(host.handle)}`} 
-                            alt={host.name} 
-                            className="w-full h-full object-cover select-none pointer-events-none transition-transform duration-500 group-hover:scale-110 animate-floating" 
-                            onError={(e) => {
-                              (e.target as HTMLImageElement).style.display = 'none';
-                              (e.target as HTMLImageElement).nextElementSibling?.classList.remove('hidden');
-                            }}
-                            referrerPolicy="no-referrer"
-                          />
-                          {/* Fallback Initials */}
-                          <div className={`hidden absolute inset-0 w-full h-full flex flex-col items-center justify-center font-headline font-bold text-xs md:text-sm text-white bg-gradient-to-tr ${host.gradient}`}>
-                            {host.initials}
+                    <div className="relative">
+                      <div className={`rounded-full p-[2px] transition-all duration-300 shadow-md ${
+                        isActive 
+                          ? 'bg-gradient-to-tr from-[#00f2ff] via-pink-500 to-[#ec4899] scale-105 shadow-[0_0_15px_rgba(0,242,255,0.3)]' 
+                          : 'bg-white/12 group-hover:bg-gradient-to-tr group-hover:from-[#00f2ff] group-hover:via-pink-500 group-hover:to-[#ec4899] group-hover:scale-105'
+                      }`}>
+                        <div className="rounded-full p-[2px] bg-[#0c0d0f] flex items-center justify-center">
+                          <div className={`w-13 h-13 md:w-15 md:h-15 rounded-full flex items-center justify-center overflow-hidden border border-white/5 relative bg-gradient-to-tr ${host.gradient}`}>
+                            <img 
+                              key={liveDetails?.dpUrl || host.handle}
+                              src={liveDetails?.dpUrl || host.dpUrl || `/api/youtube/channel-avatar?handle=${encodeURIComponent(host.handle)}`} 
+                              alt={host.name} 
+                              className="w-full h-full object-cover select-none pointer-events-none transition-transform duration-500 group-hover:scale-110" 
+                              onError={(e) => {
+                                (e.target as HTMLImageElement).style.display = 'none';
+                                (e.target as HTMLImageElement).nextElementSibling?.classList.remove('hidden');
+                              }}
+                              referrerPolicy="no-referrer"
+                            />
+                            <div className={`hidden absolute inset-0 w-full h-full flex flex-col items-center justify-center font-headline font-bold text-xs md:text-sm text-white bg-gradient-to-tr ${host.gradient}`}>
+                              {host.initials}
+                            </div>
                           </div>
                         </div>
                       </div>
+                      {/* True Rank Badge */}
+                      <span
+                        className={`absolute -top-0.5 -left-0.5 min-w-[20px] h-[18px] px-1 rounded-full text-[9px] font-black flex items-center justify-center shadow-md ${rankBadgeClass}`}
+                        title={`Rank #${rank}`}
+                      >
+                        #{rank}
+                      </span>
                     </div>
 
-                    {/* Name + Subscribers Layout */}
-                    <div className="flex flex-col items-center justify-center max-w-[65px] md:max-w-[76px] w-full gap-0.5 mt-0.5">
+                    {/* Name + Subscribers */}
+                    <div className="flex flex-col items-center justify-center w-[78px] md:w-[88px] gap-0.5">
                       <div className="flex items-center justify-center gap-1 w-full">
-                        <span className={`text-[10px] font-bold text-center truncate transition-colors ${
-                          isActive ? 'text-[#00f2ff]' : 'text-white/60 group-hover:text-white'
+                        <span className={`text-[10.5px] font-bold text-center truncate transition-colors ${
+                          isActive ? 'text-[#00f2ff]' : 'text-white/80 group-hover:text-white'
                         }`} title={host.name}>
-                          {host.name.split(' ')[0]} {/* Grab first name for clean story list */}
+                          {host.name.split(' ')[0]}
                         </span>
                         <span 
                           className="inline-flex items-center justify-center w-2.5 h-2.5 rounded-full bg-blue-500 text-white text-[7px] font-extrabold shrink-0 select-none" 
-                          title="Verified Channel"
+                          title="Verified Creator"
                           style={{ transform: 'scale(0.85)' }}
                         >
                           ✓
                         </span>
                       </div>
-                      <span className="text-[8px] text-white/50 text-center truncate w-full group-hover:text-white/70 transition-colors font-medium">
+                      <span className="text-[8.5px] text-white/50 text-center truncate w-full group-hover:text-white/75 transition-colors font-medium">
                         {liveDetails?.subscribers || host.fallbackSubscribers}
                       </span>
                     </div>
@@ -963,52 +1322,13 @@ export const LiveStageView: React.FC = () => {
             </ScrollContainer>
           </section>
 
-
-
-          {/* Dynamic Feed Header OR Category Filter */}
+          {/* Compact Single-Line Category Filter Strip */}
           {!selectedHost && (
-            <div className="flex flex-col gap-4 border-b border-white/5 pb-6">
-              {/* Row 1: Search bar (YT Music style, aligned on larger screens, full width on small screens) */}
-              <div className="flex justify-end select-none">
-                <form onSubmit={handlePodcastSearchSubmit} className="flex gap-2 w-full md:w-[420px] select-none">
-                  <div className="relative flex-1">
-                    <input
-                      type="text"
-                      placeholder="Search podcasts (like YT Music)..."
-                      value={podcastSearchQuery}
-                      onChange={(e) => setPodcastSearchQuery(e.target.value)}
-                      className="w-full pl-9.5 pr-4 py-2.5 rounded-full bg-white/[0.03] border border-white/[0.08] text-xs text-white focus:outline-hidden focus:border-[#00f2ff]/50 font-medium placeholder-[#b9cacb]/45 font-sans backdrop-blur-md shadow-inner transition-colors duration-300"
-                    />
-                    <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#b9cacb]/45" size={14} />
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={isPodcastSearching}
-                    className="px-6 py-2.5 rounded-full bg-gradient-to-r from-pink-500 to-rose-500 text-white font-semibold text-xs tracking-wide transition-all duration-300 hover:scale-105 active:scale-95 cursor-pointer flex items-center gap-1.5 shrink-0 shadow-lg shadow-pink-500/25"
-                  >
-                    {isPodcastSearching ? <Loader2 size={12} className="animate-spin" /> : <Search size={12} />}
-                    <span>Search</span>
-                  </button>
-                </form>
-              </div>
-
-              {/* Row 2: Category Filter list using ScrollContainer */}
+            <div className="border-b border-white/5 pb-3">
               <ScrollContainer className="w-full">
                 {podcastCategories.map((cat) => {
                   const Icon = cat.Icon;
                   const isActive = selectedPodcastCategory === cat.id && podcastSearchFeedResults.length === 0;
-
-                  // Animation classes depending on category
-                  let animClass = "transition-all duration-500 ease-out group-hover/btn:scale-125";
-                  if (cat.id === 'Technology & AI' || cat.id === 'Spirituality' || cat.id === 'all') {
-                    animClass += " group-hover/btn:rotate-[360deg]";
-                  } else if (cat.id === 'Finance & Investing' || cat.id === 'Sports') {
-                    animClass += " group-hover/btn:-translate-y-1";
-                  } else if (cat.id === 'Self-Improvement' || cat.id === 'Health & Fitness') {
-                    animClass += " group-hover/btn:animate-pulse";
-                  } else if (cat.id === 'Education') {
-                    animClass += " group-hover/btn:-rotate-12";
-                  }
 
                   return (
                     <button
@@ -1018,13 +1338,13 @@ export const LiveStageView: React.FC = () => {
                         setPodcastSearchFeedResults([]);
                         setPodcastSearchQuery('');
                       }}
-                      className={`group/btn px-4.5 py-2.5 rounded-full font-bold text-xs transition-all tracking-wide cursor-pointer shrink-0 uppercase select-none flex items-center gap-2.5 backdrop-blur-md border ${
+                      className={`group/btn px-4 py-2 rounded-full font-bold text-[11px] transition-all tracking-wide cursor-pointer shrink-0 uppercase select-none flex items-center gap-2 backdrop-blur-md border ${
                         isActive
-                          ? 'bg-gradient-to-r from-[#00f2ff]/25 to-[#00f2ff]/5 text-[#00f2ff] border-[#00f2ff]/40 shadow-[0_0_15px_rgba(0,242,255,0.2)] scale-[1.02]'
+                          ? 'bg-gradient-to-r from-[#00f2ff]/25 to-[#00f2ff]/5 text-[#00f2ff] border-[#00f2ff]/40 shadow-[0_0_12px_rgba(0,242,255,0.18)]'
                           : 'bg-white/[0.03] border-white/[0.08] hover:bg-white/[0.08] hover:border-white/[0.15] text-[#b9cacb] hover:text-[#e5e2e3]'
                       }`}
                     >
-                      <Icon size={14} className={`${animClass} ${isActive ? 'text-[#00f2ff]' : 'text-[#b9cacb]/80 group-hover/btn:text-[#e5e2e3]'}`} />
+                      <Icon size={13} className={isActive ? 'text-[#00f2ff]' : 'text-[#b9cacb]/80 group-hover/btn:text-[#e5e2e3]'} />
                       <span>{cat.label}</span>
                     </button>
                   );
@@ -1076,43 +1396,71 @@ export const LiveStageView: React.FC = () => {
             </div>
           )}
 
-          {/* Podcasts Grid Section */}
+          {/* Podcasts Grid Section (Live Latest by Genre) */}
+          {(() => {
+            const displayedEpisodes: any[] =
+              podcastSearchFeedResults.length > 0
+                ? podcastSearchFeedResults
+                : selectedHost
+                  ? podcastSearchResults
+                  : liveCategoryEpisodes.length > 0
+                    ? liveCategoryEpisodes
+                    : filteredLocalPodcasts;
+            const activeCategoryLabel =
+              podcastCategories.find((c) => c.id === selectedPodcastCategory)?.label || 'Episodes';
+
+            return (
           <section className="flex flex-col gap-4">
-            <div className="flex items-center justify-between">
-              <h3 className="font-label-mono text-[10px] text-white/40 uppercase tracking-widest">
+            <div className="flex items-center justify-between gap-3">
+              <h3 className="font-label-mono text-[10px] text-white/50 uppercase tracking-widest">
                 {podcastSearchFeedResults.length > 0 
-                  ? `YouTube Podcast Results (${podcastSearchFeedResults.length})` 
+                  ? `Search Results (${podcastSearchFeedResults.length})` 
                   : selectedHost
                     ? `${selectedHost}'s Episodes (${podcastSearchResults.length})`
-                    : `Available Episodes (${filteredLocalPodcasts.length})`}
+                    : `Latest ${activeCategoryLabel} (${displayedEpisodes.length})`}
               </h3>
-              {podcastSearchFeedResults.length > 0 && (
-                <button
-                  onClick={() => {
-                    setPodcastSearchFeedResults([]);
-                    setPodcastSearchQuery('');
-                  }}
-                  className="px-3 py-1 rounded-full bg-pink-500/10 hover:bg-pink-500/25 border border-pink-500/20 text-pink-400 text-[10px] font-bold uppercase transition-all cursor-pointer"
-                >
-                  Close Search & View Catalog
-                </button>
-              )}
+              <div className="flex items-center gap-2">
+                {!selectedHost && podcastSearchFeedResults.length === 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setCategoryRefreshTick((t) => t + 1)}
+                    disabled={isLoadingCategoryEpisodes}
+                    className="px-3 py-1 rounded-full bg-white/[0.05] hover:bg-white/[0.12] border border-white/10 text-white/75 hover:text-white text-[10px] font-bold uppercase transition-all cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    <Loader2 size={11} className={isLoadingCategoryEpisodes ? 'animate-spin' : 'hidden'} />
+                    <span>{isLoadingCategoryEpisodes ? 'Updating...' : 'Refresh Latest'}</span>
+                  </button>
+                )}
+                {podcastSearchFeedResults.length > 0 && (
+                  <button
+                    onClick={() => {
+                      setPodcastSearchFeedResults([]);
+                      setPodcastSearchQuery('');
+                    }}
+                    className="px-3 py-1 rounded-full bg-pink-500/10 hover:bg-pink-500/25 border border-pink-500/20 text-pink-400 text-[10px] font-bold uppercase transition-all cursor-pointer"
+                  >
+                    Close Search & View Latest
+                  </button>
+                )}
+              </div>
             </div>
 
-            {isSearchingPodcasts ? (
-              <div className="flex flex-col items-center justify-center py-20 text-center text-[#00f2ff] bg-black/10 border border-white/5 rounded-3xl shadow-xl">
-                <Loader2 size={36} className="animate-spin mb-3 text-[#00f2ff]" />
-                <p className="text-xs md:text-sm font-bold uppercase tracking-wider font-mono">
-                  🎙️ Searching YouTube for {selectedHost}'s podcast streams...
-                </p>
-                <p className="text-[10px] text-white/40 mt-1 font-sans">Retrieving original high-fidelity video sets</p>
+            {isSearchingPodcasts || (isLoadingCategoryEpisodes && !selectedHost && podcastSearchFeedResults.length === 0 && liveCategoryEpisodes.length === 0) ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                {[0, 1, 2, 3, 4, 5].map((i) => (
+                  <div key={i} className="rounded-3xl bg-white/[0.03] border border-white/5 p-4 animate-pulse">
+                    <div className="aspect-video rounded-2xl bg-white/10 mb-3.5" />
+                    <div className="h-3.5 w-3/4 bg-white/10 rounded mb-2" />
+                    <div className="h-3 w-1/2 bg-white/5 rounded" />
+                  </div>
+                ))}
               </div>
             ) : errorMsg && (selectedHost || podcastSearchFeedResults.length > 0) ? (
               <div className="p-6 rounded-2xl bg-red-500/10 border border-red-500/20 text-red-400 text-xs flex items-center gap-2.5 max-w-2xl font-sans">
                 <Radio size={14} className="animate-pulse shrink-0" />
                 <span>{errorMsg}</span>
               </div>
-            ) : (podcastSearchFeedResults.length > 0 ? podcastSearchFeedResults : (selectedHost ? podcastSearchResults : filteredLocalPodcasts)).length === 0 ? (
+            ) : displayedEpisodes.length === 0 ? (
               <div className="text-center py-20 border border-white/5 bg-[#1c1b1c]/10 rounded-2xl text-[#b9cacb]">
                 <Radio size={36} className="text-white/20 mx-auto mb-3" />
                 <p className="text-sm font-semibold">No Podcast Episodes Found</p>
@@ -1122,16 +1470,22 @@ export const LiveStageView: React.FC = () => {
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                {(podcastSearchFeedResults.length > 0 ? podcastSearchFeedResults : (selectedHost ? podcastSearchResults : filteredLocalPodcasts)).map((track) => {
+                {displayedEpisodes.map((track) => {
                   const isCurrentlyPlaying = currentTrack?.id === track.id && isPlaying;
-                  const durationMins = Math.floor(track.duration / 60);
+                  const totalSec = Number(track.duration) || 0;
+                  const formattedDur =
+                    totalSec >= 3600
+                      ? `${Math.floor(totalSec / 3600)}h ${Math.floor((totalSec % 3600) / 60)}m`
+                      : totalSec > 0
+                        ? `${Math.floor(totalSec / 60)}m`
+                        : '';
                   const customCat = getCustomPodcastCategory(track.id);
                   const displayCategory = customCat || (podcastCategories.some(c => c.id === track.category && c.id !== 'all') ? track.category : null);
 
                   return (
                     <div
                       key={track.id}
-                      onClick={() => playTrack(track, [track, ...(podcastSearchFeedResults.length > 0 ? podcastSearchFeedResults : (selectedHost ? podcastSearchResults : localPodcasts))])}
+                      onClick={() => playTrack(track, displayedEpisodes)}
                       className={`flex flex-col justify-between rounded-3xl bg-[#1c1b1c]/40 border group transition-all duration-300 relative overflow-hidden p-4 cursor-pointer ${
                         isCurrentlyPlaying
                           ? 'border-[#00f2ff]/40 shadow-[0_0_25px_rgba(0,242,255,0.08)] bg-[#00f2ff]/5'
@@ -1151,17 +1505,28 @@ export const LiveStageView: React.FC = () => {
                           isCurrentlyPlaying ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
                         }`}>
                           <div className="w-12 h-12 rounded-full bg-[#00f2ff] text-[#002022] hover:scale-105 active:scale-95 transition-all shadow-lg flex items-center justify-center">
-                            <Play size={18} className="fill-[#002022] translate-x-0.5" />
+                            {isCurrentlyPlaying ? (
+                              <Pause size={18} className="fill-[#002022]" />
+                            ) : (
+                              <Play size={18} className="fill-[#002022] translate-x-0.5" />
+                            )}
                           </div>
                         </div>
+
+                        {/* NEW badge for episodes <= 7 days old */}
+                        {track.isNew && (
+                          <span className="absolute top-3 left-3 bg-pink-500 text-white px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider shadow-md">
+                            NEW
+                          </span>
+                        )}
 
                         {/* Save (Favorite) button overlay on card top-right */}
                         <button
                           onClick={(e) => {
                             e.stopPropagation();
-                            toggleFavorite(track.id);
+                            toggleFavorite(track.id, track);
                           }}
-                          className="absolute top-3.5 right-3.5 z-20 w-8 h-8 rounded-full bg-black/60 border border-white/10 flex items-center justify-center backdrop-blur-md hover:bg-black/80 hover:scale-115 active:scale-95 transition-all"
+                          className="absolute top-3 right-3 z-20 w-8 h-8 rounded-full bg-black/60 border border-white/10 flex items-center justify-center backdrop-blur-md hover:bg-black/80 hover:scale-115 active:scale-95 transition-all"
                           title={isFavorite(track.id) ? 'Saved' : 'Bookmark to library'}
                         >
                           <Heart
@@ -1173,10 +1538,17 @@ export const LiveStageView: React.FC = () => {
                           />
                         </button>
 
-                        {/* Duration Badge */}
-                        <span className="absolute bottom-2.5 right-2.5 bg-black/75 px-2 py-0.5 rounded text-[10px] font-mono text-white/80 font-semibold select-none border border-white/5">
-                          ⏱️ {durationMins}m
-                        </span>
+                        {/* Real Duration + Views Badge */}
+                        {formattedDur && (
+                          <span className="absolute bottom-2.5 right-2.5 bg-black/80 px-2 py-0.5 rounded text-[10px] font-mono text-white/90 font-semibold select-none border border-white/10">
+                            {formattedDur}
+                          </span>
+                        )}
+                        {(track.viewsLabel || track.ago) && (
+                          <span className="absolute bottom-2.5 left-2.5 bg-black/75 px-2 py-0.5 rounded text-[9.5px] font-medium text-white/85 select-none">
+                            {[track.viewsLabel, track.ago].filter(Boolean).join(' · ')}
+                          </span>
+                        )}
                       </div>
 
                       {/* Info & Text layout */}
@@ -1188,9 +1560,16 @@ export const LiveStageView: React.FC = () => {
                           <p className="text-[11px] text-[#b9cacb]/60 mt-1">
                             Host: <span className="text-[#00f2ff]/80 font-bold">{track.artist}</span>
                           </p>
-                          <p className="text-[11.5px] text-white/40 leading-relaxed line-clamp-2 mt-2">
-                            {track.description}
-                          </p>
+                          {track.description && (
+                            <p className="text-[11.5px] text-white/45 leading-relaxed line-clamp-2 mt-2">
+                              {String(track.description)
+                                .replace(/https?:\/\/\S+/gi, '')
+                                .replace(/guest\s*suggestion\s*form[\s:]*\S*/gi, '')
+                                .replace(/download\s+[^\n:]{0,40}\s+here[\s:]*/gi, '')
+                                .replace(/[-_=]{4,}/g, ' ')
+                                .trim()}
+                            </p>
+                          )}
                         </div>
                         
                         {/* Category tag */}
@@ -1241,49 +1620,273 @@ export const LiveStageView: React.FC = () => {
               </div>
             )}
           </section>
+            );
+          })()}
         </div>
       ) : stageMode === 'music' ? (
-        <MusicHubView />
+        <div className="px-2 md:px-4">
+          <PlayMeDiscoverHub showInlineSearch />
+        </div>
       ) : (
         // ==========================================
-        // 🎸 CONCERT LIVE STAGE (SECONDARY VIEW)
+        // 🎸 CONCERT LIVE STAGE (FULL-LENGTH, WORLD #1, ALL-TIME ICONS)
         // ==========================================
-        <div className="flex flex-col gap-8 animate-fade-in">
-          {/* Immersive Event Hero Banner */}
-          <section 
-            id="live-broadcasting-hero"
-            className="relative rounded-3xl overflow-hidden p-8 md:p-12 border border-white/5 bg-gradient-to-r from-[#1c142c] via-[#101925] to-[#0d0d0e] flex flex-col md:flex-row items-center justify-between gap-8 shadow-2xl"
-          >
-            {/* Atmosphere glowing halo */}
-            <div className="absolute top-0 right-0 w-80 h-80 bg-[#00f2ff]/10 rounded-full hidden md:block blur-[80px] pointer-events-none" />
-            <div className="absolute -bottom-10 -left-10 w-64 h-64 bg-[#ff5ec3]/5 rounded-full hidden md:block blur-[70px] pointer-events-none" />
+        (() => {
+          const displayedConcerts: any[] = concertManualSearchActive
+            ? searchResults
+            : concertFeed.length > 0
+              ? concertFeed
+              : searchResults;
+          const featuredSet: any =
+            (concertManualSearchActive && searchResults[0]) ||
+            (selectedConcertIcon && concertFeed[0]) ||
+            worldTopConcert ||
+            concertFeed[0] ||
+            searchResults[0] ||
+            null;
+          const isWorldTopConcert =
+            !!featuredSet &&
+            !!worldTopConcert &&
+            featuredSet.id === worldTopConcert.id &&
+            !selectedConcertIcon &&
+            !concertManualSearchActive;
+          const isFeatSetPlaying = !!(featuredSet && currentTrack?.id === featuredSet.id && isPlaying);
+          const featSec = Number(featuredSet?.duration) || 0;
+          const featDur =
+            featSec >= 3600
+              ? `${Math.floor(featSec / 3600)}h ${Math.floor((featSec % 3600) / 60)}m`
+              : featSec > 0
+                ? `${Math.floor(featSec / 60)}m`
+                : '';
 
-            <div className="max-w-2xl relative z-10">
-              <h2 className="font-headline font-semibold text-3xl md:text-5xl text-white tracking-tight leading-tight">
-                The Digital Concert <span className="text-[#00f2ff]">Stage</span>
+          return (
+        <div className="flex flex-col gap-5 pb-28 animate-fade-in">
+          {/* Compact 2-Column Hero Strip: Title + Search on Left, All-Time #1 Full Concert on Right */}
+          <section
+            id="live-broadcasting-hero"
+            className="relative rounded-3xl overflow-hidden p-5 md:p-6 border border-white/10 bg-gradient-to-r from-[#1c142c] via-[#101925] to-[#0d0e12] flex flex-col lg:flex-row lg:items-center justify-between gap-5 shadow-2xl"
+          >
+            <div className="absolute -top-16 right-10 w-64 h-64 bg-[#00f2ff]/12 rounded-full blur-[80px] pointer-events-none" />
+            <div className="absolute -bottom-14 -left-10 w-56 h-56 bg-pink-500/10 rounded-full blur-[70px] pointer-events-none" />
+
+            <div className="relative z-10 flex-1 min-w-0 space-y-3">
+              <div className="flex items-center gap-2.5 flex-wrap">
+                <span className="uppercase tracking-widest text-[9px] font-mono font-bold text-[#00f2ff] bg-[#00f2ff]/10 px-2.5 py-0.5 rounded-full border border-[#00f2ff]/20">
+                  Live Stage
+                </span>
+                <span className="text-[11px] text-white/45 font-medium">
+                  Full stadium concerts, iconic sets & live streams
+                </span>
+              </div>
+
+              <h2 className="font-headline font-extrabold text-2xl md:text-4xl text-white tracking-tight leading-tight">
+                Digital Concert <span className="text-[#00f2ff]">Stage</span>
               </h2>
-              <p className="text-gray-400 font-sans text-xs md:text-sm mt-3 leading-relaxed">
-                Stream concert tours, live festival sets, acoustic sessions, and live web radios directly onto your player dashboard.
-              </p>
+
+              <form
+                onSubmit={(e) => {
+                  setConcertManualSearchActive(Boolean(searchQuery.trim()));
+                  handleSearchSubmit(e);
+                }}
+                className="flex gap-2 w-full max-w-lg select-none pt-0.5"
+              >
+                <div className="relative flex-1">
+                  <input
+                    type="text"
+                    placeholder="Search live concerts, Coldplay, Queen, Arijit..."
+                    value={searchQuery}
+                    onChange={(e) => {
+                      setSearchQuery(e.target.value);
+                      if (!e.target.value.trim()) setConcertManualSearchActive(false);
+                    }}
+                    className="w-full pl-9 pr-4 py-2 rounded-full bg-white/[0.06] border border-white/12 text-xs text-white focus:outline-hidden focus:border-[#00f2ff]/60 font-medium placeholder-white/40 backdrop-blur-md transition-colors"
+                  />
+                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-white/40" size={14} />
+                </div>
+                <button
+                  type="submit"
+                  disabled={isSearching}
+                  className="px-5 py-2 rounded-full bg-[#00f2ff] hover:bg-[#00f2ff]/90 text-[#002022] font-bold text-xs tracking-wide transition-all cursor-pointer flex items-center gap-1.5 shrink-0 shadow-lg shadow-[#00f2ff]/20"
+                >
+                  {isSearching ? <Loader2 size={12} className="animate-spin" /> : <Search size={12} />}
+                  <span>Go</span>
+                </button>
+              </form>
             </div>
+
+            {featuredSet && (
+              <div
+                onClick={() => {
+                  if (currentTrack?.id === featuredSet.id) togglePlay();
+                  else playTrack(featuredSet, [featuredSet, ...displayedConcerts]);
+                }}
+                className="relative z-10 w-full lg:w-[370px] xl:w-[410px] shrink-0 rounded-2xl bg-black/45 hover:bg-black/60 border border-white/12 p-3 flex items-center gap-3.5 cursor-pointer transition-all group shadow-xl"
+              >
+                <div className="relative w-32 sm:w-36 aspect-video rounded-xl overflow-hidden shrink-0 bg-white/5">
+                  <img
+                    src={featuredSet.coverUrl}
+                    alt={featuredSet.title}
+                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                    referrerPolicy="no-referrer"
+                  />
+                  <div className="absolute inset-0 bg-black/35 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
+                    <div className="w-9 h-9 rounded-full bg-[#00f2ff] text-[#002022] flex items-center justify-center shadow-lg">
+                      {isFeatSetPlaying ? <Pause size={14} className="fill-current" /> : <Play size={14} className="fill-current ml-0.5" />}
+                    </div>
+                  </div>
+                  {featuredSet.isLiveStream ? (
+                    <span className="absolute bottom-1.5 left-1.5 bg-red-500 text-white px-1.5 py-0.5 rounded text-[8.5px] font-black uppercase tracking-wider">
+                      LIVE
+                    </span>
+                  ) : featDur ? (
+                    <span className="absolute bottom-1.5 right-1.5 bg-black/80 px-1.5 py-0.5 rounded text-[9px] font-mono text-white/90 font-bold">
+                      {featDur}
+                    </span>
+                  ) : null}
+                </div>
+                <div className="min-w-0 flex-1 space-y-1">
+                  <span
+                    className={`inline-flex items-center gap-1 text-[8.5px] font-mono font-black uppercase tracking-wider px-2 py-0.5 rounded-full ${
+                      isWorldTopConcert
+                        ? 'bg-gradient-to-r from-amber-400/25 to-[#00f2ff]/25 text-amber-300 border border-amber-400/35'
+                        : 'bg-[#00f2ff]/15 text-[#00f2ff] border border-[#00f2ff]/30'
+                    }`}
+                  >
+                    {isWorldTopConcert ? 'All-Time #1 Concert' : 'Featured Live Set'}
+                  </span>
+                  <p className="text-xs font-bold text-white line-clamp-2 leading-snug">
+                    {featuredSet.title}
+                  </p>
+                  <p className="text-[10.5px] text-white/55 truncate">
+                    {featuredSet.artist}
+                    {featuredSet.viewsLabel ? ` · ${featuredSet.viewsLabel}` : ''}
+                  </p>
+                </div>
+              </div>
+            )}
           </section>
 
-          {/* Control Filters & Search Tool */}
-          <section className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-white/5 pb-6">
-            {/* Filters tab lists */}
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-1.5 md:pb-0 scrollbar-none font-sans">
-              {(['all', 'live', 'concert', 'festival', 'acoustic'] as const).map((type) => (
+          {/* Ranked Concert Performers & Festivals Row (mirrors Podcast Hub!) */}
+          <section className="flex flex-col gap-3 select-none">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-1.5 border-b border-white/5">
+              <div className="flex items-baseline gap-2.5">
+                <h3 className="text-sm md:text-base font-extrabold text-white tracking-tight">
+                  Top Live Performers & Festivals
+                </h3>
+                <span className="text-[9.5px] font-mono uppercase tracking-wider text-white/40">
+                  Ranked by subscribers
+                </span>
+              </div>
+
+              <div className="flex bg-white/[0.03] border border-white/10 rounded-full p-0.5 gap-0.5 self-start sm:self-auto">
+                {([
+                  { id: 'global', label: 'Global Icons' },
+                  { id: 'indian', label: 'Indian Legends' },
+                  { id: 'festivals', label: 'Festivals' },
+                ] as const).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setConcertGroup(tab.id)}
+                    className={`px-3.5 py-1 rounded-full font-bold text-[9.5px] uppercase transition-all cursor-pointer border ${
+                      concertGroup === tab.id
+                        ? 'bg-[#00f2ff]/20 text-[#00f2ff] border-[#00f2ff]/30'
+                        : 'bg-transparent border-transparent text-gray-400 hover:text-white hover:bg-white/[0.08]'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <ScrollContainer gapClass="gap-4 md:gap-5" className="w-full">
+              {activeConcertIcons.map((icon, idx) => {
+                const rank = idx + 1;
+                const isActive = selectedConcertIcon === icon.name;
+                const details = concertIconDetails[icon.name];
+                const badgeClass =
+                  rank === 1
+                    ? 'bg-gradient-to-br from-amber-300 to-yellow-500 text-black'
+                    : rank === 2
+                      ? 'bg-gradient-to-br from-slate-200 to-gray-400 text-black'
+                      : rank === 3
+                        ? 'bg-gradient-to-br from-orange-400 to-amber-700 text-white'
+                        : 'bg-[#120d16]/95 text-white/85 border border-white/20';
+                return (
+                  <div
+                    key={icon.name}
+                    onClick={() => {
+                      setConcertManualSearchActive(false);
+                      setSelectedConcertIcon(isActive ? null : icon.name);
+                    }}
+                    className="flex flex-col items-center gap-1.5 cursor-pointer shrink-0 group relative pt-1 pb-0.5"
+                  >
+                    <div className="relative">
+                      <div className={`rounded-full p-[2px] transition-all duration-300 ${
+                        isActive
+                          ? 'bg-gradient-to-tr from-[#00f2ff] via-pink-500 to-purple-500 scale-105 shadow-[0_0_16px_rgba(0,242,255,0.35)]'
+                          : 'bg-white/12 group-hover:bg-gradient-to-tr group-hover:from-[#00f2ff] group-hover:via-pink-500 group-hover:to-purple-500 group-hover:scale-105'
+                      }`}>
+                        <div className="rounded-full p-[2px] bg-[#0c0d0f]">
+                          <div className={`w-13 h-13 md:w-15 md:h-15 rounded-full overflow-hidden relative flex items-center justify-center bg-gradient-to-tr ${icon.gradient}`}>
+                            <img
+                              key={details?.dpUrl || icon.handle}
+                              src={details?.dpUrl || `/api/youtube/channel-avatar?handle=${encodeURIComponent(icon.handle)}`}
+                              alt={icon.name}
+                              className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500"
+                              onError={(e) => {
+                                (e.target as HTMLImageElement).style.display = 'none';
+                                (e.target as HTMLImageElement).nextElementSibling?.classList.remove('hidden');
+                              }}
+                              referrerPolicy="no-referrer"
+                            />
+                            <div className={`hidden absolute inset-0 flex items-center justify-center font-bold text-xs text-white bg-gradient-to-tr ${icon.gradient}`}>
+                              {icon.initials}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                      <span className={`absolute -top-0.5 -left-0.5 min-w-[20px] h-[18px] px-1 rounded-full text-[9px] font-black flex items-center justify-center shadow-md ${badgeClass}`}>
+                        #{rank}
+                      </span>
+                    </div>
+                    <div className="flex flex-col items-center w-[80px] md:w-[88px] gap-0.5">
+                      <span className={`text-[10.5px] font-bold truncate w-full text-center ${isActive ? 'text-[#00f2ff]' : 'text-white/80 group-hover:text-white'}`}>
+                        {icon.name}
+                      </span>
+                      <span className="text-[8.5px] text-white/50 truncate w-full text-center">
+                        {details?.subscribers || icon.fallbackSubscribers}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </ScrollContainer>
+          </section>
+
+          {/* Single Unified Filter + Count + Refresh Bar */}
+          <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-white/5 pb-3">
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 scrollbar-none font-sans">
+              {(['all', 'iconic', 'live', 'concert', 'festival', 'acoustic'] as const).map((type) => (
                 <button
                   key={type}
-                  onClick={() => setActiveFilter(type)}
-                  className={`px-4.5 py-2 rounded-full font-bold text-xs transition-all tracking-wide cursor-pointer shrink-0 uppercase select-none ${
-                    activeFilter === type
-                      ? 'bg-[#00f2ff] text-[#00363a] shadow-[0_4px_12px_rgba(0,242,255,0.25)]'
-                      : 'bg-white/5 hover:bg-white/10 text-[#b9cacb] hover:text-[#e5e2e3]'
+                  onClick={() => {
+                    setConcertManualSearchActive(false);
+                    setSelectedConcertIcon(null);
+                    setActiveFilter(type);
+                  }}
+                  className={`px-4 py-1.5 rounded-full font-bold text-[11px] transition-all tracking-wide cursor-pointer shrink-0 uppercase select-none ${
+                    activeFilter === type && !selectedConcertIcon && !concertManualSearchActive
+                      ? type === 'iconic'
+                        ? 'bg-gradient-to-r from-amber-400 to-pink-500 text-black shadow-[0_4px_14px_rgba(251,191,36,0.28)]'
+                        : 'bg-[#00f2ff] text-[#00363a] shadow-[0_4px_12px_rgba(0,242,255,0.22)]'
+                      : 'bg-white/[0.05] hover:bg-white/[0.12] border border-white/10 text-[#b9cacb] hover:text-white'
                   }`}
                 >
                   {type === 'all' && 'All Sets'}
-                  {type === 'live' && '🔴 Live Streams'}
+                  {type === 'iconic' && 'All-Time Favorites'}
+                  {type === 'live' && 'Live Streams'}
                   {type === 'concert' && 'Concert Tours'}
                   {type === 'festival' && 'Festivals'}
                   {type === 'acoustic' && 'Acoustic Sets'}
@@ -1291,96 +1894,155 @@ export const LiveStageView: React.FC = () => {
               ))}
             </div>
 
-            {/* Live Search submission box */}
-            <form onSubmit={handleSearchSubmit} className="flex gap-2 w-full md:w-96 select-none">
-              <div className="relative flex-1">
-                <input
-                  type="text"
-                  placeholder="Search live acoustic, techno, arena metal..."
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  className="w-full pl-9.5 pr-4 py-2 rounded-full bg-[#1c1b1c] border border-white/10 text-xs text-white focus:outline-hidden focus:border-[#00f2ff] font-medium placeholder-[#b9cacb]/40 font-sans"
-                />
-                <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#b9cacb]/40" size={14} />
-              </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {selectedConcertIcon && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedConcertIcon(null)}
+                  className="px-3 py-1 rounded-full bg-pink-500/15 border border-pink-500/30 text-pink-300 text-[10px] font-bold uppercase cursor-pointer hover:bg-pink-500/25"
+                >
+                  Clear {selectedConcertIcon} ×
+                </button>
+              )}
               <button
-                type="submit"
-                disabled={isSearching}
-                className="px-5 py-2.5 rounded-full bg-[#00f2ff] hover:bg-[#00f2ff]/90 text-[#002022] font-semibold text-xs tracking-wide transition-all cursor-pointer flex items-center gap-1.5 shrink-0"
+                type="button"
+                onClick={() => setConcertRefreshTick((t) => t + 1)}
+                disabled={isLoadingConcertFeed}
+                className="px-3 py-1 rounded-full bg-white/[0.05] hover:bg-white/[0.12] border border-white/10 text-white/75 hover:text-white text-[10px] font-bold uppercase transition-all cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
               >
-                {isSearching ? <Loader2 size={12} className="animate-spin" /> : <Search size={12} />}
-                <span>Go</span>
+                <Loader2 size={11} className={isLoadingConcertFeed ? 'animate-spin' : 'hidden'} />
+                <span>{isLoadingConcertFeed ? 'Updating...' : 'Refresh'}</span>
               </button>
-            </form>
+              <span className="font-label-mono text-[10px] text-white/45 uppercase tracking-widest">
+                ({displayedConcerts.length})
+              </span>
+            </div>
           </section>
 
-          {/* Error / Alert Messaging */}
           {errorMsg && (
-            <div className="p-4 rounded-2xl bg-red-500/10 border border-red-500/20 text-red-400 text-xs flex items-center gap-2.5 max-w-2xl animate-fade-in font-sans">
+            <div className="p-4 rounded-2xl bg-red-500/10 border border-red-500/20 text-red-400 text-xs flex items-center gap-2.5 max-w-2xl font-sans">
               <Radio size={14} className="animate-pulse shrink-0" />
               <span>{errorMsg}</span>
             </div>
           )}
 
-          {/* Live Stage Grid */}
+          {/* Full-Length Concert Cards Grid */}
           <section className="flex flex-col gap-4">
-            <div className="flex justify-between items-center">
-              <h3 className="font-label-mono text-[10px] text-white/40 uppercase tracking-widest">
-                {activeFilter === 'live' ? 'ACTIVE CHANNELS NOW BROADCASTING' : 'HIGH FIDELITY LIVE SETS'} ({searchResults.length})
-              </h3>
-              {isSearching && (
-                <div className="flex items-center gap-1.5 text-xs text-[#00f2ff] font-mono">
-                  <Loader2 size={12} className="animate-spin" />
-                  <span>Updating satellite streams...</span>
-                </div>
-              )}
-            </div>
-
-            {searchResults.length === 0 && !isSearching ? (
+            {isLoadingConcertFeed && displayedConcerts.length === 0 ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                {[0, 1, 2, 3, 4, 5].map((i) => (
+                  <div key={i} className="rounded-3xl bg-white/[0.03] border border-white/5 p-4 animate-pulse">
+                    <div className="aspect-video rounded-2xl bg-white/10 mb-3.5" />
+                    <div className="h-3.5 w-3/4 bg-white/10 rounded mb-2" />
+                    <div className="h-3 w-1/2 bg-white/5 rounded" />
+                  </div>
+                ))}
+              </div>
+            ) : displayedConcerts.length === 0 && !isSearching ? (
               <div className="text-center py-20 border border-white/5 bg-[#1c1b1c]/10 rounded-2xl text-[#b9cacb]">
                 <Radio size={36} className="text-white/20 mx-auto mb-3" />
-                <p className="text-sm font-semibold">No Live Broadcasts Loaded</p>
+                <p className="text-sm font-semibold">No Concerts Found</p>
                 <p className="text-xs text-[#b9cacb]/60 mt-1 max-w-md mx-auto">
-                  Please enter a live search keyword above or configure your application with an active Google YouTube API key in settings.
+                  Try another category tab or search for any live concert above.
                 </p>
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                {searchResults.map((track) => {
+                {displayedConcerts.map((track) => {
                   const isCurrentlyPlaying = currentTrack?.id === track.id && isPlaying;
+                  const totalSec = Number(track.duration) || 0;
+                  const formattedDur =
+                    totalSec >= 3600
+                      ? `${Math.floor(totalSec / 3600)}h ${Math.floor((totalSec % 3600) / 60)}m`
+                      : totalSec > 0
+                        ? `${Math.floor(totalSec / 60)}m`
+                        : '';
 
                   return (
                     <div
                       key={track.id}
-                      onClick={() => playTrack(track, [track, ...allTracks])}
+                      onClick={() => {
+                        if (currentTrack?.id === track.id) togglePlay();
+                        else playTrack(track, displayedConcerts);
+                      }}
                       className={`flex flex-col rounded-3xl bg-[#1c1b1c]/40 border group transition-all duration-300 relative overflow-hidden p-4 cursor-pointer ${
                         isCurrentlyPlaying
                           ? 'border-[#00f2ff]/40 shadow-[0_0_25px_rgba(0,242,255,0.08)] bg-[#00f2ff]/5'
-                          : 'border-white/5 hover:border-white/10 hover:bg-[#1c1b1c]/60'
+                          : 'border-white/5 hover:border-white/15 hover:bg-[#1c1b1c]/60'
                       }`}
                     >
-                      {/* Thumbnail / Cover Art */}
                       <div className="relative aspect-video rounded-2xl overflow-hidden mb-3.5 bg-black">
                         <img
                           src={track.coverUrl}
                           alt={track.title}
-                          className="w-full h-full object-cover group-hover:scale-101 transition-transform duration-500"
+                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                           referrerPolicy="no-referrer"
                         />
                         <div className={`absolute inset-0 bg-black/45 flex items-center justify-center transition-opacity duration-300 ${
                           isCurrentlyPlaying ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
                         }`}>
                           <div className="w-12 h-12 rounded-full bg-[#00f2ff] text-[#002022] hover:scale-105 active:scale-95 transition-all shadow-lg flex items-center justify-center">
-                            <Play size={18} className="fill-[#002022] translate-x-0.5" />
+                            {isCurrentlyPlaying ? (
+                              <Pause size={18} className="fill-[#002022]" />
+                            ) : (
+                              <Play size={18} className="fill-[#002022] translate-x-0.5" />
+                            )}
                           </div>
                         </div>
+
+                        {track.isIconic ? (
+                          <span className="absolute top-3 left-3 bg-gradient-to-r from-amber-400 to-pink-500 text-black px-2 py-0.5 rounded-full text-[8.5px] font-black uppercase tracking-wider shadow-md">
+                            ICONIC
+                          </span>
+                        ) : track.isLiveStream ? (
+                          <span className="absolute top-3 left-3 bg-red-500 text-white px-2 py-0.5 rounded-full text-[8.5px] font-black uppercase tracking-wider shadow-md">
+                            LIVE
+                          </span>
+                        ) : track.isNew ? (
+                          <span className="absolute top-3 left-3 bg-pink-500 text-white px-2 py-0.5 rounded-full text-[8.5px] font-black uppercase tracking-wider shadow-md">
+                            NEW
+                          </span>
+                        ) : null}
+
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleFavorite(track.id, track);
+                          }}
+                          className="absolute top-3 right-3 z-20 w-8 h-8 rounded-full bg-black/60 border border-white/10 flex items-center justify-center backdrop-blur-md hover:bg-black/80 hover:scale-110 transition-all cursor-pointer"
+                          title={isFavorite(track.id) ? 'Saved' : 'Save concert'}
+                        >
+                          <Heart
+                            className={`w-3.5 h-3.5 ${
+                              isFavorite(track.id) ? 'text-pink-500 fill-pink-500' : 'text-white/65 hover:text-white'
+                            }`}
+                          />
+                        </button>
+
+                        {formattedDur && (
+                          <span className="absolute bottom-2.5 right-2.5 bg-black/80 px-2 py-0.5 rounded text-[10px] font-mono text-white/90 font-semibold border border-white/10">
+                            {formattedDur}
+                          </span>
+                        )}
+                        {(track.viewsLabel || track.ago) && (
+                          <span className="absolute bottom-2.5 left-2.5 bg-black/75 px-2 py-0.5 rounded text-[9.5px] font-medium text-white/85">
+                            {[track.viewsLabel, track.ago].filter(Boolean).join(' · ')}
+                          </span>
+                        )}
                       </div>
 
-                      {/* Details block containing only the Title */}
-                      <div className="flex-1 flex flex-col justify-start font-sans">
-                        <h4 className="font-semibold text-[13px] leading-snug text-white line-clamp-2 select-text group-hover:text-[#00f2ff] transition-colors" title={track.title}>
-                          {track.title}
-                        </h4>
+                      <div className="flex items-start justify-between gap-2 font-sans">
+                        <div className="min-w-0 flex-1">
+                          <h4 className="font-semibold text-[13px] leading-snug text-white line-clamp-2 group-hover:text-[#00f2ff] transition-colors" title={track.title}>
+                            {track.title}
+                          </h4>
+                          <p className="text-[11px] text-white/50 truncate mt-1">
+                            {track.artist}
+                          </p>
+                        </div>
+                        <div onClick={(e) => e.stopPropagation()} className="shrink-0">
+                          <SongActionsMenu track={track} />
+                        </div>
                       </div>
                     </div>
                   );
@@ -1389,6 +2051,8 @@ export const LiveStageView: React.FC = () => {
             )}
           </section>
         </div>
+          );
+        })()
       )}
     </div>
   );

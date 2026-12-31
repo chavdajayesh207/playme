@@ -1,0 +1,44 @@
+{
+  "expo": {
+    "name": "PlayMe",
+    "slug": "playme-app",
+    "version": "5.5.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "scheme": "playme",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#05070c",
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#05070c"
+    },
+    "android": {
+      "package": "com.playme.app",
+      "versionCode": 2,
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#05070c"
+      },
+      "usesCleartextTraffic": true,
+      "permissions": [
+        "INTERNET",
+        "ACCESS_NETWORK_STATE",
+        "CAMERA",
+        "RECORD_AUDIO",
+        "MODIFY_AUDIO_SETTINGS",
+        "READ_MEDIA_IMAGES",
+        "READ_MEDIA_VIDEO",
+        "READ_MEDIA_AUDIO",
+        "POST_NOTIFICATIONS"
+      ]
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.playme.app"
+    },
+    "extra": {
+      "defaultServerUrl": "https://playme-social.onrender.com"
+    }
+  }
+}

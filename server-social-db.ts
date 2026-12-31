@@ -110,6 +110,7 @@ export interface StoredMessage {
   createdAt: string;
   isRead: boolean;
   deleted?: boolean;
+  forwarded?: boolean;
 }
 
 export interface StoredChat {
@@ -125,6 +126,10 @@ export interface StoredChat {
   unreadCount: number;
   isPinned: boolean;
   isMuted: boolean;
+  mutedUntil?: string;
+  muteSound?: boolean;
+  wallpaper?: string;
+  autoDeleteSec?: number;
   updatedAt: string;
 }
 
@@ -245,6 +250,131 @@ class SocialDb {
         platform TEXT NOT NULL DEFAULT 'unknown',
         updated_at TEXT NOT NULL,
         PRIMARY KEY(user_id, token)
+      );
+
+      CREATE TABLE IF NOT EXISTS artist_follows (
+        user_id TEXT NOT NULL,
+        artist_key TEXT NOT NULL,
+        artist_name TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY(user_id, artist_key)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_artist_follows_key ON artist_follows(artist_key);
+
+      CREATE TABLE IF NOT EXISTS stories (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        type TEXT NOT NULL CHECK(type IN ('text', 'image', 'video', 'music')),
+        media_stored_name TEXT,
+        media_mime_type TEXT,
+        media_size_bytes INTEGER,
+        text_content TEXT,
+        background_style TEXT,
+        font_style TEXT,
+        stickers_json TEXT NOT NULL DEFAULT '[]',
+        caption TEXT,
+        music_json TEXT,
+        privacy TEXT NOT NULL DEFAULT 'friends' CHECK(privacy IN ('everyone', 'friends', 'selected')),
+        allowed_user_ids_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_stories_user ON stories(user_id, expires_at);
+      CREATE INDEX IF NOT EXISTS idx_stories_expires ON stories(expires_at);
+
+      CREATE TABLE IF NOT EXISTS story_views (
+        story_id TEXT NOT NULL,
+        viewer_id TEXT NOT NULL,
+        viewed_at TEXT NOT NULL,
+        PRIMARY KEY(story_id, viewer_id),
+        FOREIGN KEY(story_id) REFERENCES stories(id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS story_reactions (
+        id TEXT PRIMARY KEY,
+        story_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        emoji TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE(story_id, user_id),
+        FOREIGN KEY(story_id) REFERENCES stories(id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS story_preferences (
+        user_id TEXT NOT NULL,
+        target_user_id TEXT NOT NULL,
+        muted INTEGER NOT NULL DEFAULT 0,
+        hidden_from INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY(user_id, target_user_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS music_notes (
+        user_id TEXT PRIMARY KEY,
+        note_text TEXT NOT NULL DEFAULT '',
+        track_json TEXT,
+        is_live INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL
+      );
+    `);
+
+    // Safe idempotent column migrations for Instagram-style mentions & reposts
+    const storyCols = (this.db.prepare("PRAGMA table_info(stories)").all() as any[]).map((c) => c.name);
+    if (!storyCols.includes("mentions_json")) {
+      this.db.exec("ALTER TABLE stories ADD COLUMN mentions_json TEXT NOT NULL DEFAULT '[]'");
+    }
+    if (!storyCols.includes("allow_mention_repost")) {
+      this.db.exec("ALTER TABLE stories ADD COLUMN allow_mention_repost INTEGER NOT NULL DEFAULT 1");
+    }
+    if (!storyCols.includes("repost_of_story_id")) {
+      this.db.exec("ALTER TABLE stories ADD COLUMN repost_of_story_id TEXT");
+    }
+    if (!storyCols.includes("repost_author_name")) {
+      this.db.exec("ALTER TABLE stories ADD COLUMN repost_author_name TEXT");
+    }
+
+    // Safe idempotent column migration for per-user "Delete for me"
+    const msgCols = (this.db.prepare("PRAGMA table_info(messages)").all() as any[]).map((c) => c.name);
+    if (!msgCols.includes("deleted_for_json")) {
+      this.db.exec("ALTER TABLE messages ADD COLUMN deleted_for_json TEXT NOT NULL DEFAULT '[]'");
+    }
+
+    // Safe idempotent migrations for Telegram-style chat features
+    const chatCols = (this.db.prepare("PRAGMA table_info(chats)").all() as any[]).map((c) => c.name);
+    if (!chatCols.includes("auto_delete_sec")) {
+      this.db.exec("ALTER TABLE chats ADD COLUMN auto_delete_sec INTEGER NOT NULL DEFAULT 0");
+    }
+
+    const memberCols = (this.db.prepare("PRAGMA table_info(chat_members)").all() as any[]).map((c) => c.name);
+    if (!memberCols.includes("muted_until")) {
+      this.db.exec("ALTER TABLE chat_members ADD COLUMN muted_until TEXT");
+    }
+    if (!memberCols.includes("mute_sound")) {
+      this.db.exec("ALTER TABLE chat_members ADD COLUMN mute_sound INTEGER NOT NULL DEFAULT 0");
+    }
+    if (!memberCols.includes("wallpaper")) {
+      this.db.exec("ALTER TABLE chat_members ADD COLUMN wallpaper TEXT");
+    }
+
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS contact_nicknames (
+        owner_id TEXT NOT NULL,
+        target_user_id TEXT NOT NULL,
+        nickname TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY(owner_id, target_user_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS user_reports (
+        id TEXT PRIMARY KEY,
+        reporter_id TEXT NOT NULL,
+        target_user_id TEXT,
+        chat_id TEXT,
+        reason TEXT NOT NULL,
+        created_at TEXT NOT NULL
       );
     `);
   }
@@ -820,6 +950,7 @@ class SocialDb {
       playlist: row.deleted_at ? undefined : payload.playlist,
       musicLink: row.deleted_at ? undefined : payload.musicLink,
       attachment: row.deleted_at ? undefined : payload.attachment,
+      forwarded: row.deleted_at ? undefined : Boolean(payload.forwarded),
       replyTo: row.reply_to_id || undefined,
       replyPreview,
       status,
@@ -849,10 +980,22 @@ class SocialDb {
       if (p) otherMembers.push(p);
     }
 
+    const autoDeleteSec = Number(chat.auto_delete_sec || 0);
+    if (autoDeleteSec > 0) {
+      const cutoffIso = new Date(Date.now() - autoDeleteSec * 1000).toISOString();
+      this.db
+        .prepare("DELETE FROM messages WHERE chat_id = ? AND created_at < ?")
+        .run(chatId, cutoffIso);
+    }
+
     const msgRows = this.db
       .prepare("SELECT * FROM messages WHERE chat_id = ? ORDER BY created_at DESC LIMIT 50")
       .all(chatId) as any[];
-    const messages = msgRows.reverse().map((r) => this.rowToMessage(r, memberIds));
+    const visibleRows = msgRows.filter((r) => {
+      const deletedFor = this.safeJsonParse<string[]>(r.deleted_for_json, []);
+      return !deletedFor.includes(userId);
+    });
+    const messages = visibleRows.reverse().map((r) => this.rowToMessage(r, memberIds));
 
     const unreadRow = this.db
       .prepare(`
@@ -860,8 +1003,12 @@ class SocialDb {
         WHERE chat_id = ? AND sender_id != ? AND deleted_at IS NULL
           AND type != 'system'
           AND read_by_json NOT LIKE ?
+          AND deleted_for_json NOT LIKE ?
       `)
-      .get(chatId, userId, `%"${userId}"%`) as any;
+      .get(chatId, userId, `%"${userId}"%`, `%"${userId}"%`) as any;
+
+    const mutedUntil: string | undefined = membership.muted_until || undefined;
+    const isTimedMuted = mutedUntil ? new Date(mutedUntil).getTime() > Date.now() : false;
 
     return {
       id: chat.id,
@@ -875,7 +1022,11 @@ class SocialDb {
       lastMessage: messages[messages.length - 1],
       unreadCount: Number(unreadRow?.cnt || 0),
       isPinned: !!membership.pinned,
-      isMuted: !!membership.muted,
+      isMuted: !!membership.muted || isTimedMuted,
+      mutedUntil: isTimedMuted ? mutedUntil : undefined,
+      muteSound: !!membership.mute_sound,
+      wallpaper: membership.wallpaper || undefined,
+      autoDeleteSec,
       updatedAt: chat.updated_at,
     };
   }
@@ -942,7 +1093,7 @@ class SocialDb {
     return this.rowToMessage(row, memberIds);
   }
 
-  public getMessages(chatId: string, beforeIso?: string, limit = 50): StoredMessage[] {
+  public getMessages(chatId: string, beforeIso?: string, limit = 50, viewerUserId?: string): StoredMessage[] {
     const memberIds = this.getChatMemberIds(chatId);
     const rows = beforeIso
       ? (this.db
@@ -951,7 +1102,139 @@ class SocialDb {
       : (this.db
           .prepare("SELECT * FROM messages WHERE chat_id = ? ORDER BY created_at DESC LIMIT ?")
           .all(chatId, limit) as any[]);
-    return rows.reverse().map((r) => this.rowToMessage(r, memberIds));
+    const filtered = viewerUserId
+      ? rows.filter((r) => {
+          const deletedFor = this.safeJsonParse<string[]>(r.deleted_for_json, []);
+          return !deletedFor.includes(viewerUserId);
+        })
+      : rows;
+    return filtered.reverse().map((r) => this.rowToMessage(r, memberIds));
+  }
+
+  public getMessageById(chatId: string, messageId: string): StoredMessage | null {
+    const row = this.db
+      .prepare("SELECT * FROM messages WHERE id = ? AND chat_id = ?")
+      .get(messageId, chatId) as any;
+    if (!row) return null;
+    const memberIds = this.getChatMemberIds(chatId);
+    return this.rowToMessage(row, memberIds);
+  }
+
+  public updateChatSettings(
+    chatId: string,
+    userId: string,
+    updates: {
+      pinned?: boolean;
+      muted?: boolean;
+      mutedUntil?: string | null;
+      muteSound?: boolean;
+      wallpaper?: string | null;
+      autoDeleteSec?: number;
+    }
+  ): boolean {
+    if (!this.isChatMember(chatId, userId)) return false;
+
+    if (typeof updates.pinned === "boolean") {
+      this.db.prepare("UPDATE chat_members SET pinned = ? WHERE chat_id = ? AND user_id = ?").run(updates.pinned ? 1 : 0, chatId, userId);
+    }
+    if (typeof updates.muted === "boolean") {
+      this.db.prepare("UPDATE chat_members SET muted = ? WHERE chat_id = ? AND user_id = ?").run(updates.muted ? 1 : 0, chatId, userId);
+      if (!updates.muted) {
+        this.db.prepare("UPDATE chat_members SET muted_until = NULL WHERE chat_id = ? AND user_id = ?").run(chatId, userId);
+      }
+    }
+    if (updates.mutedUntil !== undefined) {
+      this.db
+        .prepare("UPDATE chat_members SET muted_until = ?, muted = ? WHERE chat_id = ? AND user_id = ?")
+        .run(updates.mutedUntil || null, updates.mutedUntil ? 1 : 0, chatId, userId);
+    }
+    if (typeof updates.muteSound === "boolean") {
+      this.db.prepare("UPDATE chat_members SET mute_sound = ? WHERE chat_id = ? AND user_id = ?").run(updates.muteSound ? 1 : 0, chatId, userId);
+    }
+    if (updates.wallpaper !== undefined) {
+      const cleanWp = updates.wallpaper ? String(updates.wallpaper).slice(0, 500) : null;
+      this.db.prepare("UPDATE chat_members SET wallpaper = ? WHERE chat_id = ? AND user_id = ?").run(cleanWp, chatId, userId);
+    }
+    if (typeof updates.autoDeleteSec === "number" && Number.isFinite(updates.autoDeleteSec)) {
+      const allowed = [0, 86400, 604800, 2592000];
+      const val = allowed.includes(updates.autoDeleteSec) ? updates.autoDeleteSec : 0;
+      this.db.prepare("UPDATE chats SET auto_delete_sec = ? WHERE id = ?").run(val, chatId);
+    }
+    return true;
+  }
+
+  public clearChatHistory(chatId: string, userId: string, scope: "me" | "everyone"): boolean {
+    if (!this.isChatMember(chatId, userId)) return false;
+    if (scope === "everyone") {
+      this.db.prepare("DELETE FROM messages WHERE chat_id = ?").run(chatId);
+      return true;
+    }
+    const rows = this.db.prepare("SELECT id, deleted_for_json FROM messages WHERE chat_id = ?").all(chatId) as any[];
+    const stmt = this.db.prepare("UPDATE messages SET deleted_for_json = ? WHERE id = ?");
+    for (const r of rows) {
+      const list = this.safeJsonParse<string[]>(r.deleted_for_json, []);
+      if (!list.includes(userId)) {
+        list.push(userId);
+        stmt.run(JSON.stringify(list), r.id);
+      }
+    }
+    return true;
+  }
+
+  public deleteChatForUser(chatId: string, userId: string): boolean {
+    if (!this.isChatMember(chatId, userId)) return false;
+    const chat = this.db.prepare("SELECT type FROM chats WHERE id = ?").get(chatId) as any;
+    if (!chat) return false;
+    if (chat.type === "dm") {
+      // Remove chat completely if both members leave, otherwise clear for user & remove membership
+      this.db.prepare("DELETE FROM chat_members WHERE chat_id = ? AND user_id = ?").run(chatId, userId);
+      const remaining = this.db.prepare("SELECT COUNT(*) as cnt FROM chat_members WHERE chat_id = ?").get(chatId) as any;
+      if (Number(remaining?.cnt || 0) === 0) {
+        this.db.prepare("DELETE FROM chats WHERE id = ?").run(chatId);
+      }
+      return true;
+    }
+    this.db.prepare("DELETE FROM chat_members WHERE chat_id = ? AND user_id = ?").run(chatId, userId);
+    return true;
+  }
+
+  public getContactNicknames(ownerId: string): Record<string, string> {
+    const rows = this.db
+      .prepare("SELECT target_user_id, nickname FROM contact_nicknames WHERE owner_id = ?")
+      .all(ownerId) as any[];
+    const map: Record<string, string> = {};
+    for (const r of rows) {
+      map[r.target_user_id] = r.nickname;
+    }
+    return map;
+  }
+
+  public setContactNickname(ownerId: string, targetUserId: string, nickname: string): void {
+    const clean = nickname.trim().slice(0, 60);
+    if (!clean) {
+      this.db
+        .prepare("DELETE FROM contact_nicknames WHERE owner_id = ? AND target_user_id = ?")
+        .run(ownerId, targetUserId);
+      return;
+    }
+    this.db
+      .prepare(`
+        INSERT INTO contact_nicknames (owner_id, target_user_id, nickname, updated_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(owner_id, target_user_id) DO UPDATE SET nickname = excluded.nickname, updated_at = excluded.updated_at
+      `)
+      .run(ownerId, targetUserId, clean, new Date().toISOString());
+  }
+
+  public createReport(reporterId: string, targetUserId: string | null, chatId: string | null, reason: string): string {
+    const id = crypto.randomUUID();
+    this.db
+      .prepare(`
+        INSERT INTO user_reports (id, reporter_id, target_user_id, chat_id, reason, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `)
+      .run(id, reporterId, targetUserId, chatId, reason.trim().slice(0, 500), new Date().toISOString());
+    return id;
   }
 
   public searchMessages(chatId: string, queryText: string, limit = 40): StoredMessage[] {
@@ -1056,6 +1339,21 @@ class SocialDb {
       .prepare("UPDATE messages SET reactions_json = ? WHERE id = ?")
       .run(JSON.stringify(reactions), messageId);
     return reactions;
+  }
+
+  public deleteMessageForMe(chatId: string, messageId: string, userId: string): boolean {
+    const row = this.db
+      .prepare("SELECT deleted_for_json FROM messages WHERE id = ? AND chat_id = ?")
+      .get(messageId, chatId) as any;
+    if (!row) return false;
+    const list = this.safeJsonParse<string[]>(row.deleted_for_json, []);
+    if (!list.includes(userId)) {
+      list.push(userId);
+      this.db
+        .prepare("UPDATE messages SET deleted_for_json = ? WHERE id = ?")
+        .run(JSON.stringify(list), messageId);
+    }
+    return true;
   }
 
   public deleteMessage(chatId: string, messageId: string, userId: string): boolean {
@@ -1175,6 +1473,467 @@ class SocialDb {
       .prepare(`SELECT DISTINCT token FROM push_tokens WHERE user_id IN (${placeholders})`)
       .all(...userIds) as any[];
     return rows.map((r) => r.token).filter((t) => typeof t === "string" && t.startsWith("ExponentPushToken"));
+  }
+
+  // ─── Artist Follows (Persistent Real Follower Counts) ──────────────────────
+
+  public normalizeArtistKey(name: string): string {
+    return (name || "").trim().toLowerCase().replace(/\s+/g, " ");
+  }
+
+  public isFollowingArtist(userId: string, artistName: string): boolean {
+    const key = this.normalizeArtistKey(artistName);
+    if (!key) return false;
+    const row = this.db
+      .prepare("SELECT 1 FROM artist_follows WHERE user_id = ? AND artist_key = ?")
+      .get(userId, key);
+    return !!row;
+  }
+
+  public getArtistFollowerCount(artistName: string): number {
+    const key = this.normalizeArtistKey(artistName);
+    if (!key) return 0;
+    const row = this.db
+      .prepare("SELECT COUNT(*) as cnt FROM artist_follows WHERE artist_key = ?")
+      .get(key) as any;
+    return Number(row?.cnt || 0);
+  }
+
+  public toggleFollowArtist(userId: string, artistName: string): { isFollowing: boolean; followerCount: number; artistName: string } {
+    const cleanName = (artistName || "").trim().slice(0, 120);
+    const key = this.normalizeArtistKey(cleanName);
+    if (!key) throw new Error("Artist name is required");
+
+    const existing = this.db
+      .prepare("SELECT 1 FROM artist_follows WHERE user_id = ? AND artist_key = ?")
+      .get(userId, key);
+
+    if (existing) {
+      this.db.prepare("DELETE FROM artist_follows WHERE user_id = ? AND artist_key = ?").run(userId, key);
+      return { isFollowing: false, followerCount: this.getArtistFollowerCount(cleanName), artistName: cleanName };
+    } else {
+      this.db
+        .prepare("INSERT INTO artist_follows (user_id, artist_key, artist_name, created_at) VALUES (?, ?, ?, ?)")
+        .run(userId, key, cleanName, new Date().toISOString());
+      return { isFollowing: true, followerCount: this.getArtistFollowerCount(cleanName), artistName: cleanName };
+    }
+  }
+
+  public listFollowedArtists(userId: string): string[] {
+    const rows = this.db
+      .prepare("SELECT artist_name FROM artist_follows WHERE user_id = ? ORDER BY created_at DESC")
+      .all(userId) as any[];
+    return rows.map((r) => r.artist_name);
+  }
+
+  // ─── Stories & Music Notes (24-Hour Ephemeral Social Layer) ────────────────
+
+  private isBlockedBetween(a: string, b: string): boolean {
+    const f = this.getFriendship(a, b);
+    return f?.status === "blocked";
+  }
+
+  private areFriends(a: string, b: string): boolean {
+    const f = this.getFriendship(a, b);
+    return f?.status === "accepted";
+  }
+
+  public canViewStory(viewerId: string, row: any): boolean {
+    if (!row) return false;
+    if (row.expires_at && new Date(row.expires_at).getTime() <= Date.now()) return false;
+    if (row.user_id === viewerId) return true;
+    if (this.isBlockedBetween(viewerId, row.user_id)) return false;
+
+    // Owner explicitly hid their stories from viewer
+    const ownerPref = this.db
+      .prepare("SELECT hidden_from FROM story_preferences WHERE user_id = ? AND target_user_id = ?")
+      .get(row.user_id, viewerId) as any;
+    if (ownerPref?.hidden_from) return false;
+
+    if (row.privacy === "everyone") return true;
+    const mentioned = this.safeJsonParse<string[]>(row.mentions_json, []);
+    if (mentioned.includes(viewerId)) return true;
+    if (row.privacy === "friends") return this.areFriends(viewerId, row.user_id);
+    if (row.privacy === "selected") {
+      const allowed = this.safeJsonParse<string[]>(row.allowed_user_ids_json, []);
+      return allowed.includes(viewerId);
+    }
+    return false;
+  }
+
+  private formatStory(row: any, viewerId: string, onlineSet: Set<string>) {
+    const viewedRow = this.db
+      .prepare("SELECT viewed_at FROM story_views WHERE story_id = ? AND viewer_id = ?")
+      .get(row.id, viewerId) as any;
+
+    const reactionsRows = this.db
+      .prepare("SELECT emoji, user_id FROM story_reactions WHERE story_id = ?")
+      .all(row.id) as any[];
+
+    const reactionMap = new Map<string, string[]>();
+    let myReaction: string | null = null;
+    for (const rr of reactionsRows) {
+      if (!reactionMap.has(rr.emoji)) reactionMap.set(rr.emoji, []);
+      reactionMap.get(rr.emoji)!.push(rr.user_id);
+      if (rr.user_id === viewerId) myReaction = rr.emoji;
+    }
+
+    const isOwner = row.user_id === viewerId;
+    const viewCountRow = isOwner
+      ? (this.db
+          .prepare("SELECT COUNT(*) as cnt FROM story_views WHERE story_id = ? AND viewer_id != ?")
+          .get(row.id, row.user_id) as any)
+      : null;
+
+    const mentionedUserIds = this.safeJsonParse<string[]>(row.mentions_json, []);
+    const allowMentionRepost = Boolean(row.allow_mention_repost);
+    const isMentionedMe = mentionedUserIds.includes(viewerId);
+    const mentionedUsers = isOwner
+      ? mentionedUserIds
+          .map((uid) => this.getProfile(uid, onlineSet))
+          .filter((u): u is NonNullable<typeof u> => Boolean(u))
+      : undefined;
+
+    return {
+      id: row.id,
+      userId: row.user_id,
+      author: this.getProfile(row.user_id, onlineSet),
+      type: row.type as "text" | "image" | "video" | "music",
+      mediaUrl: row.media_stored_name ? `/api/social/stories/media/${row.id}` : undefined,
+      mediaMimeType: row.media_mime_type || undefined,
+      mediaSizeBytes: row.media_size_bytes || undefined,
+      textContent: row.text_content || undefined,
+      backgroundStyle: row.background_style || undefined,
+      fontStyle: row.font_style || undefined,
+      stickers: this.safeJsonParse<any[]>(row.stickers_json, []),
+      caption: row.caption || undefined,
+      music: this.safeJsonParse<any | null>(row.music_json, null) || undefined,
+      privacy: row.privacy as "everyone" | "friends" | "selected",
+      allowedUserIds: isOwner ? this.safeJsonParse<string[]>(row.allowed_user_ids_json, []) : undefined,
+      mentionedUserIds: isOwner ? mentionedUserIds : undefined,
+      mentionedUsers,
+      allowMentionRepost,
+      isMentionedMe,
+      repostOfStoryId: row.repost_of_story_id || undefined,
+      repostAuthorName: row.repost_author_name || undefined,
+      createdAt: row.created_at,
+      expiresAt: row.expires_at,
+      isViewed: Boolean(viewedRow) || isOwner,
+      myReaction,
+      reactions: Array.from(reactionMap.entries()).map(([emoji, userIds]) => ({ emoji, userIds })),
+      viewCount: isOwner ? Number(viewCountRow?.cnt || 0) : undefined,
+    };
+  }
+
+  public getStoryRow(storyId: string): any | null {
+    return this.db.prepare("SELECT * FROM stories WHERE id = ?").get(storyId) || null;
+  }
+
+  public createStory(input: {
+    userId: string;
+    type: "text" | "image" | "video" | "music";
+    mediaStoredName?: string;
+    mediaMimeType?: string;
+    mediaSizeBytes?: number;
+    textContent?: string;
+    backgroundStyle?: string;
+    fontStyle?: string;
+    stickers?: any[];
+    caption?: string;
+    music?: any;
+    privacy?: "everyone" | "friends" | "selected";
+    allowedUserIds?: string[];
+    mentionedUserIds?: string[];
+    allowMentionRepost?: boolean;
+    repostOfStoryId?: string;
+    repostAuthorName?: string;
+  }, onlineSet: Set<string>) {
+    const id = `story_${crypto.randomUUID()}`;
+    const now = new Date();
+    const expires = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+    const privacy = input.privacy === "everyone" || input.privacy === "selected" ? input.privacy : "friends";
+    const allowedUserIds = Array.isArray(input.allowedUserIds)
+      ? Array.from(new Set(input.allowedUserIds.map(String).filter(Boolean)))
+      : [];
+    const mentionedUserIds = Array.isArray(input.mentionedUserIds)
+      ? Array.from(new Set(input.mentionedUserIds.map(String).filter((uid) => uid && uid !== input.userId))).slice(0, 50)
+      : [];
+    const allowMentionRepost = input.allowMentionRepost === false ? 0 : 1;
+
+    this.db
+      .prepare(
+        `INSERT INTO stories (
+          id, user_id, type, media_stored_name, media_mime_type, media_size_bytes,
+          text_content, background_style, font_style, stickers_json, caption,
+          music_json, privacy, allowed_user_ids_json, mentions_json, allow_mention_repost,
+          repost_of_story_id, repost_author_name, created_at, expires_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        id,
+        input.userId,
+        input.type,
+        input.mediaStoredName || null,
+        input.mediaMimeType || null,
+        input.mediaSizeBytes || null,
+        input.textContent ? String(input.textContent).slice(0, 600) : null,
+        input.backgroundStyle ? String(input.backgroundStyle).slice(0, 200) : null,
+        input.fontStyle ? String(input.fontStyle).slice(0, 40) : null,
+        JSON.stringify(Array.isArray(input.stickers) ? input.stickers.slice(0, 40) : []),
+        input.caption ? String(input.caption).slice(0, 240) : null,
+        input.music ? JSON.stringify(input.music) : null,
+        privacy,
+        JSON.stringify(allowedUserIds),
+        JSON.stringify(mentionedUserIds),
+        allowMentionRepost,
+        input.repostOfStoryId ? String(input.repostOfStoryId).slice(0, 120) : null,
+        input.repostAuthorName ? String(input.repostAuthorName).slice(0, 80) : null,
+        now.toISOString(),
+        expires.toISOString()
+      );
+
+    const row = this.getStoryRow(id);
+    return this.formatStory(row, input.userId, onlineSet);
+  }
+
+  public listStoryGroups(viewerId: string, onlineSet: Set<string>) {
+    const nowIso = new Date().toISOString();
+    const rows = this.db
+      .prepare("SELECT * FROM stories WHERE expires_at > ? ORDER BY created_at ASC")
+      .all(nowIso) as any[];
+
+    const mutedRows = this.db
+      .prepare("SELECT target_user_id FROM story_preferences WHERE user_id = ? AND muted = 1")
+      .all(viewerId) as any[];
+    const mutedSet = new Set(mutedRows.map((r) => r.target_user_id));
+
+    const hiddenByMeRows = this.db
+      .prepare("SELECT target_user_id FROM story_preferences WHERE user_id = ? AND hidden_from = 1")
+      .all(viewerId) as any[];
+    const hiddenFromSet = new Set(hiddenByMeRows.map((r) => r.target_user_id));
+
+    const groupsMap = new Map<string, any[]>();
+    for (const row of rows) {
+      if (!this.canViewStory(viewerId, row)) continue;
+      if (!groupsMap.has(row.user_id)) groupsMap.set(row.user_id, []);
+      groupsMap.get(row.user_id)!.push(this.formatStory(row, viewerId, onlineSet));
+    }
+
+    const groups = Array.from(groupsMap.entries()).map(([userId, stories]) => {
+      const user = this.getProfile(userId, onlineSet);
+      const isMe = userId === viewerId;
+      const hasUnseen = isMe ? false : stories.some((s) => !s.isViewed);
+      const isMuted = mutedSet.has(userId);
+      const latestAt = stories[stories.length - 1]?.createdAt || "";
+      return {
+        userId,
+        user,
+        isMe,
+        hasUnseen,
+        isMuted,
+        isHiddenFrom: hiddenFromSet.has(userId),
+        latestAt,
+        stories,
+      };
+    });
+
+    groups.sort((a, b) => {
+      if (a.isMe) return -1;
+      if (b.isMe) return 1;
+      if (a.isMuted !== b.isMuted) return a.isMuted ? 1 : -1;
+      if (a.hasUnseen !== b.hasUnseen) return a.hasUnseen ? -1 : 1;
+      return new Date(b.latestAt).getTime() - new Date(a.latestAt).getTime();
+    });
+
+    return groups;
+  }
+
+  public recordStoryView(storyId: string, viewerId: string): boolean {
+    const row = this.getStoryRow(storyId);
+    if (!row || !this.canViewStory(viewerId, row)) return false;
+    if (row.user_id === viewerId) return true;
+    this.db
+      .prepare("INSERT OR IGNORE INTO story_views (story_id, viewer_id, viewed_at) VALUES (?, ?, ?)")
+      .run(storyId, viewerId, new Date().toISOString());
+    return true;
+  }
+
+  public getStoryViewers(storyId: string, ownerId: string, onlineSet: Set<string>) {
+    const row = this.getStoryRow(storyId);
+    if (!row || row.user_id !== ownerId) return null;
+    const views = this.db
+      .prepare("SELECT viewer_id, viewed_at FROM story_views WHERE story_id = ? AND viewer_id != ? ORDER BY viewed_at DESC")
+      .all(storyId, ownerId) as any[];
+    const reactions = this.db
+      .prepare("SELECT user_id, emoji FROM story_reactions WHERE story_id = ?")
+      .all(storyId) as any[];
+    const reactionByUser = new Map<string, string>(reactions.map((r) => [r.user_id, r.emoji]));
+
+    return {
+      storyId,
+      viewCount: views.length,
+      viewers: views.map((v) => ({
+        user: this.getProfile(v.viewer_id, onlineSet),
+        viewedAt: v.viewed_at,
+        reaction: reactionByUser.get(v.viewer_id) || null,
+      })),
+    };
+  }
+
+  public setStoryReaction(storyId: string, userId: string, emoji: string | null) {
+    const row = this.getStoryRow(storyId);
+    if (!row || !this.canViewStory(userId, row)) return null;
+    if (!emoji) {
+      this.db.prepare("DELETE FROM story_reactions WHERE story_id = ? AND user_id = ?").run(storyId, userId);
+    } else {
+      const clean = String(emoji).slice(0, 12);
+      this.db
+        .prepare(
+          `INSERT INTO story_reactions (id, story_id, user_id, emoji, created_at)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(story_id, user_id) DO UPDATE SET emoji = excluded.emoji, created_at = excluded.created_at`
+        )
+        .run(`sr_${crypto.randomUUID()}`, storyId, userId, clean, new Date().toISOString());
+    }
+    return { ownerId: row.user_id };
+  }
+
+  public updateStoryPrivacy(storyId: string, ownerId: string, privacy: "everyone" | "friends" | "selected", allowedUserIds: string[]) {
+    const row = this.getStoryRow(storyId);
+    if (!row || row.user_id !== ownerId) return false;
+    const cleanPrivacy = privacy === "everyone" || privacy === "selected" ? privacy : "friends";
+    const cleanAllowed = Array.from(new Set((allowedUserIds || []).map(String).filter(Boolean)));
+    this.db
+      .prepare("UPDATE stories SET privacy = ?, allowed_user_ids_json = ? WHERE id = ?")
+      .run(cleanPrivacy, JSON.stringify(cleanAllowed), storyId);
+    return true;
+  }
+
+  public deleteStory(storyId: string, ownerId: string): { deleted: boolean; mediaStoredName?: string | null } {
+    const row = this.getStoryRow(storyId);
+    if (!row || row.user_id !== ownerId) return { deleted: false };
+    this.db.prepare("DELETE FROM story_views WHERE story_id = ?").run(storyId);
+    this.db.prepare("DELETE FROM story_reactions WHERE story_id = ?").run(storyId);
+    this.db.prepare("DELETE FROM stories WHERE id = ?").run(storyId);
+    return { deleted: true, mediaStoredName: row.media_stored_name };
+  }
+
+  public setStoryPreference(userId: string, targetUserId: string, updates: { muted?: boolean; hiddenFrom?: boolean }) {
+    const existing = this.db
+      .prepare("SELECT muted, hidden_from FROM story_preferences WHERE user_id = ? AND target_user_id = ?")
+      .get(userId, targetUserId) as any;
+    const muted = updates.muted !== undefined ? (updates.muted ? 1 : 0) : existing?.muted || 0;
+    const hiddenFrom = updates.hiddenFrom !== undefined ? (updates.hiddenFrom ? 1 : 0) : existing?.hidden_from || 0;
+    this.db
+      .prepare(
+        `INSERT INTO story_preferences (user_id, target_user_id, muted, hidden_from, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(user_id, target_user_id) DO UPDATE SET muted = excluded.muted, hidden_from = excluded.hidden_from, updated_at = excluded.updated_at`
+      )
+      .run(userId, targetUserId, muted, hiddenFrom, new Date().toISOString());
+    return { muted: Boolean(muted), hiddenFrom: Boolean(hiddenFrom) };
+  }
+
+  public getStoryAudienceUsers(viewerId: string, onlineSet: Set<string>) {
+    const friendIds = this.listFriends(viewerId, onlineSet).map((f) => f.id);
+    const prefs = this.db
+      .prepare("SELECT target_user_id, muted, hidden_from FROM story_preferences WHERE user_id = ?")
+      .all(viewerId) as any[];
+    return {
+      friendIds,
+      hiddenFromUserIds: prefs.filter((p) => p.hidden_from).map((p) => p.target_user_id),
+      mutedUserIds: prefs.filter((p) => p.muted).map((p) => p.target_user_id),
+    };
+  }
+
+  public cleanupExpiredStories(): string[] {
+    const nowIso = new Date().toISOString();
+    const expired = this.db
+      .prepare("SELECT id, media_stored_name FROM stories WHERE expires_at <= ?")
+      .all(nowIso) as any[];
+    const storedNames: string[] = [];
+    for (const row of expired) {
+      if (row.media_stored_name) storedNames.push(row.media_stored_name);
+      this.db.prepare("DELETE FROM story_views WHERE story_id = ?").run(row.id);
+      this.db.prepare("DELETE FROM story_reactions WHERE story_id = ?").run(row.id);
+      this.db.prepare("DELETE FROM stories WHERE id = ?").run(row.id);
+    }
+    this.db.prepare("DELETE FROM music_notes WHERE expires_at <= ?").run(nowIso);
+    return storedNames;
+  }
+
+  // ─── Music Notes (Short Live Music Status) ──────────────────────────────────
+
+  public upsertMusicNote(userId: string, noteText: string, track: any | null, isLive: boolean, onlineSet: Set<string>) {
+    const now = new Date();
+    const expires = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+    const cleanText = String(noteText || "").trim().slice(0, 80);
+    this.db
+      .prepare(
+        `INSERT INTO music_notes (user_id, note_text, track_json, is_live, updated_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           note_text = excluded.note_text,
+           track_json = excluded.track_json,
+           is_live = excluded.is_live,
+           updated_at = excluded.updated_at,
+           expires_at = excluded.expires_at`
+      )
+      .run(userId, cleanText, track ? JSON.stringify(track) : null, isLive ? 1 : 0, now.toISOString(), expires.toISOString());
+
+    return {
+      userId,
+      user: this.getProfile(userId, onlineSet),
+      noteText: cleanText,
+      track: track || undefined,
+      isLive,
+      updatedAt: now.toISOString(),
+      expiresAt: expires.toISOString(),
+    };
+  }
+
+  public clearMusicNote(userId: string) {
+    this.db.prepare("DELETE FROM music_notes WHERE user_id = ?").run(userId);
+  }
+
+  public listMusicNotes(viewerId: string, onlineSet: Set<string>) {
+    const nowIso = new Date().toISOString();
+    const rows = this.db
+      .prepare("SELECT * FROM music_notes WHERE expires_at > ? ORDER BY updated_at DESC")
+      .all(nowIso) as any[];
+    const result: any[] = [];
+    for (const row of rows) {
+      if (row.user_id !== viewerId) {
+        if (this.isBlockedBetween(viewerId, row.user_id)) continue;
+        // Show notes from accepted friends or users sharing a chat
+        const isFriend = this.areFriends(viewerId, row.user_id);
+        if (!isFriend) {
+          const sharedChat = this.db
+            .prepare(
+              `SELECT 1 FROM chat_members a
+               JOIN chat_members b ON a.chat_id = b.chat_id
+               WHERE a.user_id = ? AND b.user_id = ? LIMIT 1`
+            )
+            .get(viewerId, row.user_id);
+          if (!sharedChat) continue;
+        }
+      }
+      result.push({
+        userId: row.user_id,
+        user: this.getProfile(row.user_id, onlineSet),
+        noteText: row.note_text || "",
+        track: this.safeJsonParse<any | null>(row.track_json, null) || undefined,
+        isLive: Boolean(row.is_live),
+        updatedAt: row.updated_at,
+        expiresAt: row.expires_at,
+      });
+    }
+    result.sort((a, b) => {
+      if (a.userId === viewerId) return -1;
+      if (b.userId === viewerId) return 1;
+      return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
+    });
+    return result;
   }
 }
 

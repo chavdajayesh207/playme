@@ -15,12 +15,13 @@ extraResources:
       - "**/*"
       - "!server.cjs"
       - "!server.cjs.map"
-  - from: node_modules/youtube-dl-exec/bin/yt-dlp
-    to: bin/yt-dlp
   - from: build/icons/512x512.png
     to: icon.png
 asar: true
 linux:
+  extraResources:
+    - from: node_modules/youtube-dl-exec/bin/yt-dlp
+      to: bin/yt-dlp
   target:
     - target: AppImage
       arch:
@@ -41,3 +42,27 @@ linux:
       StartupWMClass: PlayMe
       Terminal: false
       Keywords: music;audio;player;streaming;playme;
+win:
+  extraResources:
+    - from: node_modules/youtube-dl-exec/bin/yt-dlp.exe
+      to: bin/yt-dlp.exe
+  target:
+    - target: nsis
+      arch:
+        - x64
+  artifactName: PlayMe-Setup-${version}.exe
+  icon: build/icons/512x512.png
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  shortcutName: PlayMe
+mac:
+  target:
+    - target: dmg
+      arch:
+        - arm64
+        - x64
+  artifactName: PlayMe-${version}-${arch}.dmg
+  icon: build/icons/512x512.png
+  category: public.app-category.music

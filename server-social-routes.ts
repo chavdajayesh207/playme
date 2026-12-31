@@ -13,7 +13,21 @@ import { userDb } from "./server-user-db";
 
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024; // 25 MB
 const AVATAR_DIR = path.join(SOCIAL_UPLOADS_DIR, "_avatars");
+const STORIES_DIR = path.join(SOCIAL_UPLOADS_DIR, "_stories");
 fs.mkdirSync(AVATAR_DIR, { recursive: true });
+fs.mkdirSync(STORIES_DIR, { recursive: true });
+
+const ALLOWED_STORY_MEDIA_MIMES = new Set([
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "image/gif",
+  "video/mp4",
+  "video/webm",
+  "video/quicktime",
+  "video/ogg",
+]);
+const SAFE_STORY_FILENAME_RE = /^story_[a-f0-9-]{36}\.(jpg|jpeg|png|webp|gif|mp4|webm|mov|ogg)$/i;
 
 const ALLOWED_MIME_PREFIXES = [
   "image/jpeg",
@@ -239,6 +253,10 @@ export function registerSocialRoutes(
     if (phoneNumber !== undefined && typeof phoneNumber === "string") uUpdates.phoneNumber = phoneNumber.trim().slice(0, 30);
     if (Object.keys(uUpdates).length > 0) userDb.update(req.user.id, uUpdates);
 
+    // Broadcast live profile update to self and all connected friends/clients
+    if (ioRef) {
+      ioRef.emit("profile_updated", { profile: updated });
+    }
     res.json(updated);
   });
 
@@ -268,6 +286,9 @@ export function registerSocialRoutes(
         const avatarUrl = `/api/social/avatars/${encodeURIComponent(fileName)}`;
         const updated = socialDb.updateProfile(req.user.id, { avatarUrl }, getOnlineSet());
         userDb.update(req.user.id, { avatar: avatarUrl });
+        if (ioRef && updated) {
+          ioRef.emit("profile_updated", { profile: updated });
+        }
         res.json({ avatarUrl, profile: updated });
       } catch (err: any) {
         console.error("[Social API] avatar upload error:", err);
@@ -467,6 +488,77 @@ export function registerSocialRoutes(
     res.json({ success: true });
   });
 
+  // Telegram-style chat settings (timed mute, mute sound, wallpaper, auto-delete)
+  app.patch("/api/social/chats/:chatId/settings", authenticateToken, ensureProfile, (req: any, res: Response) => {
+    const { chatId } = req.params;
+    const ok = socialDb.updateChatSettings(chatId, req.user.id, {
+      pinned: req.body?.pinned,
+      muted: req.body?.muted,
+      mutedUntil: req.body?.mutedUntil,
+      muteSound: req.body?.muteSound,
+      wallpaper: req.body?.wallpaper,
+      autoDeleteSec: req.body?.autoDeleteSec,
+    });
+    if (!ok) return res.status(404).json({ error: "Chat not found" });
+    const updatedChat = socialDb.getChatForUser(chatId, req.user.id, getOnlineSet());
+    if (typeof req.body?.autoDeleteSec === "number") {
+      const memberIds = socialDb.getChatMemberIds(chatId);
+      for (const uid of memberIds) {
+        const mc = socialDb.getChatForUser(chatId, uid, getOnlineSet());
+        if (mc) emitToUser(uid, "chat_updated", { chat: mc });
+      }
+    } else if (updatedChat) {
+      emitToUser(req.user.id, "chat_updated", { chat: updatedChat });
+    }
+    res.json({ success: true, chat: updatedChat });
+  });
+
+  // Clear history (for me or for everyone)
+  app.post("/api/social/chats/:chatId/clear", authenticateToken, ensureProfile, (req: any, res: Response) => {
+    const { chatId } = req.params;
+    const scope = req.body?.scope === "everyone" ? "everyone" : "me";
+    const ok = socialDb.clearChatHistory(chatId, req.user.id, scope);
+    if (!ok) return res.status(403).json({ error: "Not authorized" });
+    if (scope === "everyone") {
+      const memberIds = socialDb.getChatMemberIds(chatId);
+      for (const uid of memberIds) {
+        emitToUser(uid, "chat_cleared", { chatId, scope: "everyone" });
+      }
+    } else {
+      emitToUser(req.user.id, "chat_cleared", { chatId, scope: "me" });
+    }
+    res.json({ success: true, scope });
+  });
+
+  // Delete chat for current user
+  app.delete("/api/social/chats/:chatId", authenticateToken, ensureProfile, (req: any, res: Response) => {
+    const { chatId } = req.params;
+    const ok = socialDb.deleteChatForUser(chatId, req.user.id);
+    if (!ok) return res.status(404).json({ error: "Chat not found" });
+    emitToUser(req.user.id, "chat_removed", { chatId });
+    res.json({ success: true });
+  });
+
+  // Contact nicknames (per-user aliases)
+  app.get("/api/social/contacts/nicknames", authenticateToken, ensureProfile, (req: any, res: Response) => {
+    res.json({ nicknames: socialDb.getContactNicknames(req.user.id) });
+  });
+
+  app.put("/api/social/contacts/:targetUserId/nickname", authenticateToken, ensureProfile, (req: any, res: Response) => {
+    const nickname = String(req.body?.nickname || "");
+    socialDb.setContactNickname(req.user.id, req.params.targetUserId, nickname);
+    res.json({ success: true, nicknames: socialDb.getContactNicknames(req.user.id) });
+  });
+
+  // Report user / conversation
+  app.post("/api/social/reports", authenticateToken, ensureProfile, (req: any, res: Response) => {
+    const targetUserId = req.body?.targetUserId ? String(req.body.targetUserId) : null;
+    const chatId = req.body?.chatId ? String(req.body.chatId) : null;
+    const reason = String(req.body?.reason || "Inappropriate behavior").trim();
+    const id = socialDb.createReport(req.user.id, targetUserId, chatId, reason);
+    res.json({ success: true, reportId: id });
+  });
+
   // ── 6. Messages & Receipts ────────────────────────────────────────────────
   app.get("/api/social/chats/:chatId/messages", authenticateToken, ensureProfile, (req: any, res: Response) => {
     const chatId = req.params.chatId;
@@ -475,7 +567,7 @@ export function registerSocialRoutes(
     }
     const before = typeof req.query.before === "string" ? req.query.before : undefined;
     const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 100);
-    const messages = socialDb.getMessages(chatId, before, limit);
+    const messages = socialDb.getMessages(chatId, before, limit, req.user.id);
     res.json({ messages, hasMore: messages.length === limit });
   });
 
@@ -593,16 +685,80 @@ export function registerSocialRoutes(
 
   app.delete("/api/social/chats/:chatId/messages/:messageId", authenticateToken, ensureProfile, (req: any, res: Response) => {
     const { chatId, messageId } = req.params;
+    const scope = String(req.query.scope || "everyone").toLowerCase();
     if (!socialDb.isChatMember(chatId, req.user.id)) {
       return res.status(403).json({ error: "Not a member of this conversation" });
     }
+    if (scope === "me") {
+      const ok = socialDb.deleteMessageForMe(chatId, messageId, req.user.id);
+      if (!ok) return res.status(404).json({ error: "Message not found" });
+      emitToUser(req.user.id, "message_deleted_for_me", { chatId, messageId });
+      return res.json({ success: true, scope: "me" });
+    }
     const ok = socialDb.deleteMessage(chatId, messageId, req.user.id);
-    if (!ok) return res.status(403).json({ error: "Cannot delete this message" });
+    if (!ok) return res.status(403).json({ error: "Cannot delete this message for everyone" });
     const memberIds = socialDb.getChatMemberIds(chatId);
     for (const uid of memberIds) {
       emitToUser(uid, "message_deleted", { chatId, messageId });
     }
-    res.json({ success: true });
+    res.json({ success: true, scope: "everyone" });
+  });
+
+  app.post("/api/social/messages/forward", authenticateToken, ensureProfile, (req: any, res: Response) => {
+    try {
+      const sourceChatId = String(req.body?.sourceChatId || "").trim();
+      const messageIds: string[] = Array.isArray(req.body?.messageIds)
+        ? req.body.messageIds.map((x: any) => String(x)).slice(0, 25)
+        : [];
+      const targetChatIds: string[] = Array.isArray(req.body?.targetChatIds)
+        ? req.body.targetChatIds.map((x: any) => String(x)).slice(0, 15)
+        : [];
+
+      if (!sourceChatId || messageIds.length === 0 || targetChatIds.length === 0) {
+        return res.status(400).json({ error: "sourceChatId, messageIds, and targetChatIds are required" });
+      }
+      if (!socialDb.isChatMember(sourceChatId, req.user.id)) {
+        return res.status(403).json({ error: "Not a member of the source chat" });
+      }
+
+      const sourceMessages = messageIds
+        .map((id) => socialDb.getMessageById(sourceChatId, id))
+        .filter((m): m is NonNullable<typeof m> => Boolean(m && !m.deleted));
+
+      if (sourceMessages.length === 0) {
+        return res.status(404).json({ error: "No forwardable messages found" });
+      }
+
+      const created: any[] = [];
+      for (const targetChatId of targetChatIds) {
+        if (!socialDb.isChatMember(targetChatId, req.user.id)) continue;
+        const memberIds = socialDb.getChatMemberIds(targetChatId);
+        for (const src of sourceMessages) {
+          const nextPayload: Record<string, any> = {
+            ...(src.track ? { track: src.track } : {}),
+            ...(src.playlist ? { playlist: src.playlist } : {}),
+            ...(src.musicLink ? { musicLink: src.musicLink } : {}),
+            ...(src.attachment ? { attachment: src.attachment } : {}),
+            forwarded: true,
+          };
+          const createdMsg = socialDb.createMessage({
+            chatId: targetChatId,
+            senderId: req.user.id,
+            type: src.type,
+            text: src.text || undefined,
+            payload: nextPayload,
+          });
+          created.push(createdMsg);
+          for (const uid of memberIds) {
+            emitToUser(uid, "new_message", { chatId: targetChatId, message: createdMsg });
+          }
+        }
+      }
+
+      res.json({ success: true, forwardedCount: created.length });
+    } catch (err: any) {
+      res.status(500).json({ error: "Failed to forward messages" });
+    }
   });
 
   // ── 7. Secure File Upload & Authenticated Serving ─────────────────────────
@@ -798,12 +954,511 @@ export function registerSocialRoutes(
     if (token) socialDb.removePushToken(req.user.id, token);
     res.json({ success: true });
   });
+
+  // ── 10. PlayMe Stories & Music Notes (24h Ephemeral Layer) ─────────────────
+  const purgeExpiredStoryMedia = () => {
+    try {
+      const storedNames = socialDb.cleanupExpiredStories();
+      for (const name of storedNames) {
+        const safe = path.basename(name);
+        if (!SAFE_STORY_FILENAME_RE.test(safe)) continue;
+        const p = path.join(STORIES_DIR, safe);
+        if (fs.existsSync(p)) {
+          fs.unlinkSync(p);
+        }
+      }
+    } catch (err) {
+      console.warn("[Stories] Cleanup error:", err);
+    }
+  };
+  purgeExpiredStoryMedia();
+  setInterval(purgeExpiredStoryMedia, 15 * 60 * 1000).unref?.();
+
+  // Optional GIF search proxy (auto-uses GIPHY_API_KEY or TENOR_API_KEY when set in .env)
+  app.get("/api/social/stories/gifs", authenticateToken, async (req: any, res: Response) => {
+    const q = String(req.query.q || "").trim().slice(0, 80);
+    const giphyKey = process.env.GIPHY_API_KEY;
+    const tenorKey = process.env.TENOR_API_KEY;
+
+    try {
+      if (giphyKey) {
+        const endpoint = q
+          ? `https://api.giphy.com/v1/gifs/search?api_key=${encodeURIComponent(giphyKey)}&q=${encodeURIComponent(q)}&limit=24&rating=pg-13`
+          : `https://api.giphy.com/v1/gifs/trending?api_key=${encodeURIComponent(giphyKey)}&limit=24&rating=pg-13`;
+        const r = await fetch(endpoint);
+        const data: any = await r.json();
+        const gifs = (Array.isArray(data?.data) ? data.data : [])
+          .map((g: any) => ({
+            id: String(g.id),
+            title: String(g.title || "GIF"),
+            previewUrl: String(g.images?.fixed_width_small?.url || g.images?.fixed_width?.url || ""),
+            url: String(g.images?.fixed_width?.url || g.images?.original?.url || ""),
+          }))
+          .filter((g: any) => g.url);
+        return res.json({ provider: "giphy", gifs });
+      }
+      if (tenorKey) {
+        const endpoint = q
+          ? `https://tenor.googleapis.com/v2/search?key=${encodeURIComponent(tenorKey)}&q=${encodeURIComponent(q)}&limit=24&media_filter=tinygif,gif`
+          : `https://tenor.googleapis.com/v2/featured?key=${encodeURIComponent(tenorKey)}&limit=24&media_filter=tinygif,gif`;
+        const r = await fetch(endpoint);
+        const data: any = await r.json();
+        const gifs = (Array.isArray(data?.results) ? data.results : [])
+          .map((g: any) => ({
+            id: String(g.id),
+            title: String(g.content_description || "GIF"),
+            previewUrl: String(g.media_formats?.tinygif?.url || g.media_formats?.gif?.url || ""),
+            url: String(g.media_formats?.gif?.url || g.media_formats?.tinygif?.url || ""),
+          }))
+          .filter((g: any) => g.url);
+        return res.json({ provider: "tenor", gifs });
+      }
+      return res.json({ provider: "none", gifs: [] });
+    } catch (err) {
+      console.warn("[Stories] GIF search failed:", err);
+      return res.json({ provider: "none", gifs: [] });
+    }
+  });
+
+  app.get("/api/social/stories", authenticateToken, ensureProfile, (req: any, res: Response) => {
+    const onlineSet = getOnlineSet();
+    const groups = socialDb.listStoryGroups(req.user.id, onlineSet);
+    const prefs = socialDb.getStoryAudienceUsers(req.user.id, onlineSet);
+    res.json({
+      groups,
+      mutedUserIds: prefs.mutedUserIds,
+      hiddenFromUserIds: prefs.hiddenFromUserIds,
+    });
+  });
+
+  app.post(
+    "/api/social/stories/upload",
+    authenticateToken,
+    ensureProfile,
+    express.raw({ type: () => true, limit: MAX_UPLOAD_BYTES }),
+    (req: any, res: Response) => {
+      try {
+        const rawMime = String(req.headers["content-type"] || "").split(";")[0].trim().toLowerCase();
+        if (!ALLOWED_STORY_MEDIA_MIMES.has(rawMime)) {
+          return res.status(400).json({ error: "Only JPG, PNG, WebP, GIF, MP4, WebM, MOV, or OGG files are allowed." });
+        }
+        const buf: Buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+        if (buf.length === 0) {
+          return res.status(400).json({ error: "Empty media upload." });
+        }
+        if (buf.length > MAX_UPLOAD_BYTES) {
+          return res.status(400).json({ error: "Media file exceeds 25 MB limit." });
+        }
+        const extMap: Record<string, string> = {
+          "image/jpeg": ".jpg",
+          "image/png": ".png",
+          "image/webp": ".webp",
+          "image/gif": ".gif",
+          "video/mp4": ".mp4",
+          "video/webm": ".webm",
+          "video/quicktime": ".mov",
+          "video/ogg": ".ogg",
+        };
+        const ext = extMap[rawMime] || ".bin";
+        const storedName = `story_${crypto.randomUUID()}${ext}`;
+        fs.writeFileSync(path.join(STORIES_DIR, storedName), buf);
+        res.status(201).json({
+          mediaStoredName: storedName,
+          mediaMimeType: rawMime,
+          mediaSizeBytes: buf.length,
+          kind: rawMime.startsWith("video/") ? "video" : "image",
+        });
+      } catch (err: any) {
+        console.error("[Stories] Upload failed:", err);
+        res.status(500).json({ error: "Failed to upload story media." });
+      }
+    }
+  );
+
+  app.post("/api/social/stories", authenticateToken, ensureProfile, (req: any, res: Response) => {
+    try {
+      const body = req.body || {};
+      const type = String(body.type || "text");
+      if (!["text", "image", "video", "music"].includes(type)) {
+        return res.status(400).json({ error: "Invalid story type." });
+      }
+
+      let mediaStoredName: string | undefined;
+      let mediaMimeType: string | undefined;
+      let mediaSizeBytes: number | undefined;
+
+      if (type === "image" || type === "video") {
+        const candidate = String(body.mediaStoredName || "");
+        if (!SAFE_STORY_FILENAME_RE.test(candidate)) {
+          return res.status(400).json({ error: "Invalid or missing uploaded media reference." });
+        }
+        const fullPath = path.join(STORIES_DIR, candidate);
+        if (!fs.existsSync(fullPath)) {
+          return res.status(400).json({ error: "Uploaded media file not found." });
+        }
+        const rawMime = String(body.mediaMimeType || "").toLowerCase();
+        if (!ALLOWED_STORY_MEDIA_MIMES.has(rawMime)) {
+          return res.status(400).json({ error: "Invalid media MIME type." });
+        }
+        mediaStoredName = candidate;
+        mediaMimeType = rawMime;
+        mediaSizeBytes = Number(body.mediaSizeBytes) || fs.statSync(fullPath).size;
+      }
+
+      const hasStickers = Array.isArray(body.stickers) && body.stickers.length > 0;
+      if (type === "text" && !String(body.textContent || "").trim() && !hasStickers) {
+        return res.status(400).json({ error: "Add text, stickers, media, or music to your story." });
+      }
+
+      let music: any = null;
+      if (body.music && body.music.title) {
+        const durationSec = Math.max(15, Math.min(30, Number(body.music.durationSec) || 15));
+        const startSec = Math.max(0, Number(body.music.startSec) || 0);
+        const clamp = (v: any, min: number, max: number, fallback: number) => {
+          const n = Number(v);
+          return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
+        };
+        music = {
+          trackId: String(body.music.trackId || body.music.id || "").slice(0, 120),
+          youtubeId: body.music.youtubeId ? String(body.music.youtubeId).slice(0, 40) : undefined,
+          url: body.music.url ? String(body.music.url).slice(0, 500) : undefined,
+          title: String(body.music.title).slice(0, 140),
+          artist: String(body.music.artist || "Unknown Artist").slice(0, 120),
+          coverUrl: body.music.coverUrl ? String(body.music.coverUrl).slice(0, 600) : undefined,
+          duration: Number(body.music.duration) || 180,
+          startSec,
+          durationSec,
+          stickerStyle: ["card", "cover", "compact", "vinyl", "minimal", "lyrics", "none"].includes(body.music.stickerStyle)
+            ? body.music.stickerStyle
+            : "card",
+          themeColor: ["dark", "light", "pink", "purple", "cyan"].includes(body.music.themeColor)
+            ? body.music.themeColor
+            : "dark",
+          showLyrics: Boolean(body.music.showLyrics),
+          lyricExcerpt: body.music.lyricExcerpt ? String(body.music.lyricExcerpt).slice(0, 260) : undefined,
+          x: clamp(body.music.x, 8, 92, 50),
+          y: clamp(body.music.y, 12, 88, 66),
+          scale: clamp(body.music.scale, 0.55, 1.8, 1),
+          rotation: clamp(body.music.rotation, -45, 45, 0),
+        };
+      }
+
+      if (type === "music" && !music) {
+        return res.status(400).json({ error: "Please select a song for your music story." });
+      }
+
+      const privacy = ["everyone", "friends", "selected"].includes(body.privacy) ? body.privacy : "friends";
+      const allowedUserIds = Array.isArray(body.allowedUserIds)
+        ? body.allowedUserIds.map(String).filter(Boolean).slice(0, 200)
+        : [];
+      const stickerMentionIds = Array.isArray(body.stickers)
+        ? body.stickers
+            .filter((s: any) => s?.kind === "mention" && s?.mentionUserId)
+            .map((s: any) => String(s.mentionUserId))
+        : [];
+      const hiddenMentionIds = Array.isArray(body.mentionedUserIds)
+        ? body.mentionedUserIds.map(String).filter(Boolean)
+        : [];
+      const allMentionedIds = Array.from(new Set([...hiddenMentionIds, ...stickerMentionIds]))
+        .filter((uid) => uid && uid !== req.user.id)
+        .slice(0, 50);
+      const allowMentionRepost = body.allowMentionRepost !== false;
+
+      const onlineSet = getOnlineSet();
+      const story = socialDb.createStory(
+        {
+          userId: req.user.id,
+          type: type as "text" | "image" | "video" | "music",
+          mediaStoredName,
+          mediaMimeType,
+          mediaSizeBytes,
+          textContent: body.textContent,
+          backgroundStyle: body.backgroundStyle,
+          fontStyle: body.fontStyle,
+          stickers: body.stickers,
+          caption: body.caption,
+          music,
+          privacy,
+          allowedUserIds,
+          mentionedUserIds: allMentionedIds,
+          allowMentionRepost,
+          repostOfStoryId: body.repostOfStoryId,
+          repostAuthorName: body.repostAuthorName,
+        },
+        onlineSet
+      );
+
+      // Notify permitted online users in real time
+      const rawRow = socialDb.getStoryRow(story.id);
+      for (const uid of onlineUserSockets.keys()) {
+        if (uid === req.user.id || (rawRow && socialDb.canViewStory(uid, rawRow))) {
+          emitToUser(uid, "story_created", { storyId: story.id, authorId: req.user.id });
+        }
+      }
+
+      // Send real-time mention notifications + DM card to mentioned friends
+      for (const mentionedId of allMentionedIds) {
+        if (socialDb.isBlockedBetween(req.user.id, mentionedId)) continue;
+        try {
+          const dm = socialDb.getOrCreateDM(req.user.id, mentionedId, onlineSet);
+          const snippet = music
+            ? `Mentioned you in their story (🎵 ${music.title})${allowMentionRepost ? " · Tap Stories to view or add to your story" : ""}`
+            : `Mentioned you in their story${allowMentionRepost ? " · Tap Stories to view or add to your story" : ""}`;
+          const message = socialDb.createMessage({
+            chatId: dm.id,
+            senderId: req.user.id,
+            type: "text",
+            text: snippet,
+            deliveredTo: Array.from(onlineUserSockets.keys()).filter((uid) => uid === mentionedId),
+          });
+          emitToUser(req.user.id, "new_message", { message, chatId: dm.id });
+          emitToUser(mentionedId, "new_message", { message, chatId: dm.id });
+          emitToUser(mentionedId, "story_mentioned", { storyId: story.id, authorId: req.user.id });
+        } catch (mErr) {
+          console.warn("[Stories] Mention notify failed:", mErr);
+        }
+      }
+
+      res.status(201).json({ story });
+    } catch (err: any) {
+      console.error("[Stories] Create failed:", err);
+      res.status(500).json({ error: err.message || "Failed to create story." });
+    }
+  });
+
+  app.get("/api/social/stories/media/:storyId", authenticateTokenOrQuery, (req: any, res: Response) => {
+    const row = socialDb.getStoryRow(req.params.storyId);
+    if (!row || !row.media_stored_name) {
+      return res.status(404).json({ error: "Story media not found." });
+    }
+    if (!socialDb.canViewStory(req.user.id, row)) {
+      return res.status(403).json({ error: "Not authorized to view this story." });
+    }
+    const safeName = path.basename(row.media_stored_name);
+    if (!SAFE_STORY_FILENAME_RE.test(safeName)) {
+      return res.status(404).json({ error: "Story media not found." });
+    }
+    const fullPath = path.join(STORIES_DIR, safeName);
+    if (!fs.existsSync(fullPath)) {
+      return res.status(404).json({ error: "Story media expired or missing." });
+    }
+
+    const stat = fs.statSync(fullPath);
+    const mime = row.media_mime_type || "application/octet-stream";
+    const range = req.headers.range;
+
+    if (range && mime.startsWith("video/")) {
+      const parts = range.replace(/bytes=/, "").split("-");
+      const start = parseInt(parts[0], 10);
+      const end = parts[1] ? parseInt(parts[1], 10) : stat.size - 1;
+      if (isNaN(start) || start >= stat.size || end >= stat.size || start > end) {
+        return res.status(416).set("Content-Range", `bytes */${stat.size}`).end();
+      }
+      res.writeHead(206, {
+        "Content-Range": `bytes ${start}-${end}/${stat.size}`,
+        "Accept-Ranges": "bytes",
+        "Content-Length": end - start + 1,
+        "Content-Type": mime,
+        "Cache-Control": "private, max-age=3600",
+      });
+      fs.createReadStream(fullPath, { start, end }).pipe(res);
+      return;
+    }
+
+    res.setHeader("Content-Type", mime);
+    res.setHeader("Content-Length", stat.size);
+    res.setHeader("Cache-Control", "private, max-age=3600");
+    fs.createReadStream(fullPath).pipe(res);
+  });
+
+  app.post("/api/social/stories/:storyId/view", authenticateToken, ensureProfile, (req: any, res: Response) => {
+    const ok = socialDb.recordStoryView(req.params.storyId, req.user.id);
+    if (!ok) return res.status(403).json({ error: "Cannot view this story." });
+    const row = socialDb.getStoryRow(req.params.storyId);
+    if (row && row.user_id !== req.user.id) {
+      emitToUser(row.user_id, "story_viewed", { storyId: row.id, viewerId: req.user.id });
+    }
+    res.json({ success: true });
+  });
+
+  app.get("/api/social/stories/:storyId/viewers", authenticateToken, ensureProfile, (req: any, res: Response) => {
+    const data = socialDb.getStoryViewers(req.params.storyId, req.user.id, getOnlineSet());
+    if (!data) return res.status(403).json({ error: "Only the story owner can see viewers." });
+    res.json(data);
+  });
+
+  app.post("/api/social/stories/:storyId/react", authenticateToken, ensureProfile, (req: any, res: Response) => {
+    const emoji = req.body?.emoji ? String(req.body.emoji).slice(0, 12) : null;
+    const result = socialDb.setStoryReaction(req.params.storyId, req.user.id, emoji);
+    if (!result) return res.status(403).json({ error: "Cannot react to this story." });
+    emitToUser(result.ownerId, "story_reaction", {
+      storyId: req.params.storyId,
+      userId: req.user.id,
+      emoji,
+    });
+    res.json({ success: true, emoji });
+  });
+
+  app.patch("/api/social/stories/:storyId/privacy", authenticateToken, ensureProfile, (req: any, res: Response) => {
+    const privacy = ["everyone", "friends", "selected"].includes(req.body?.privacy)
+      ? req.body.privacy
+      : "friends";
+    const allowedUserIds = Array.isArray(req.body?.allowedUserIds) ? req.body.allowedUserIds : [];
+    const ok = socialDb.updateStoryPrivacy(req.params.storyId, req.user.id, privacy, allowedUserIds);
+    if (!ok) return res.status(403).json({ error: "Only the story owner can change privacy." });
+    ioRef?.emit("story_updated", { storyId: req.params.storyId });
+    res.json({ success: true });
+  });
+
+  app.delete("/api/social/stories/:storyId", authenticateToken, ensureProfile, (req: any, res: Response) => {
+    const result = socialDb.deleteStory(req.params.storyId, req.user.id);
+    if (!result.deleted) return res.status(403).json({ error: "Story not found or not owned by you." });
+    if (result.mediaStoredName) {
+      const safe = path.basename(result.mediaStoredName);
+      if (SAFE_STORY_FILENAME_RE.test(safe)) {
+        const p = path.join(STORIES_DIR, safe);
+        if (fs.existsSync(p)) {
+          try { fs.unlinkSync(p); } catch { /* ignore */ }
+        }
+      }
+    }
+    ioRef?.emit("story_deleted", { storyId: req.params.storyId, authorId: req.user.id });
+    res.json({ success: true });
+  });
+
+  app.post("/api/social/stories/preferences/:targetUserId", authenticateToken, ensureProfile, (req: any, res: Response) => {
+    const targetId = String(req.params.targetUserId || "");
+    if (!targetId || targetId === req.user.id) {
+      return res.status(400).json({ error: "Invalid target user." });
+    }
+    const pref = socialDb.setStoryPreference(req.user.id, targetId, {
+      muted: typeof req.body?.muted === "boolean" ? req.body.muted : undefined,
+      hiddenFrom: typeof req.body?.hiddenFrom === "boolean" ? req.body.hiddenFrom : undefined,
+    });
+    res.json({ success: true, ...pref });
+  });
+
+  app.post("/api/social/stories/:storyId/reply", authenticateToken, ensureProfile, (req: any, res: Response) => {
+    const row = socialDb.getStoryRow(req.params.storyId);
+    if (!row || !socialDb.canViewStory(req.user.id, row)) {
+      return res.status(403).json({ error: "Cannot reply to this story." });
+    }
+    if (row.user_id === req.user.id) {
+      return res.status(400).json({ error: "Cannot reply to your own story." });
+    }
+    const text = String(req.body?.text || "").trim().slice(0, 1000);
+    if (!text) return res.status(400).json({ error: "Reply message cannot be empty." });
+
+    const onlineSet = getOnlineSet();
+    const dm = socialDb.getOrCreateDM(req.user.id, row.user_id, onlineSet);
+    let music: any = null;
+    try { music = row.music_json ? JSON.parse(row.music_json) : null; } catch { music = null; }
+    const storySnippet = music
+      ? `Replied to your story (🎵 ${music.title}): ${text}`
+      : row.caption
+        ? `Replied to your story ("${row.caption.slice(0, 40)}"): ${text}`
+        : `Replied to your story: ${text}`;
+
+    const message = socialDb.createMessage({
+      chatId: dm.id,
+      senderId: req.user.id,
+      type: "text",
+      text: storySnippet,
+      deliveredTo: Array.from(onlineUserSockets.keys()).filter((uid) => uid === row.user_id),
+    });
+
+    emitToUser(req.user.id, "new_message", { message, chatId: dm.id });
+    emitToUser(row.user_id, "new_message", { message, chatId: dm.id });
+    res.status(201).json({ success: true, chatId: dm.id, message });
+  });
+
+  // ── 11. Music Notes (Short Live Listening Status) ──────────────────────────
+  app.get("/api/social/notes", authenticateToken, ensureProfile, (req: any, res: Response) => {
+    const notes = socialDb.listMusicNotes(req.user.id, getOnlineSet());
+    res.json({ notes });
+  });
+
+  app.post("/api/social/notes", authenticateToken, ensureProfile, (req: any, res: Response) => {
+    const noteText = String(req.body?.noteText || "").trim().slice(0, 80);
+    const isLive = Boolean(req.body?.isLive);
+    let track: any = null;
+    if (req.body?.track && req.body.track.title) {
+      track = {
+        id: String(req.body.track.id || req.body.track.trackId || "").slice(0, 120),
+        title: String(req.body.track.title).slice(0, 140),
+        artist: String(req.body.track.artist || "Unknown Artist").slice(0, 120),
+        coverUrl: req.body.track.coverUrl ? String(req.body.track.coverUrl).slice(0, 600) : undefined,
+        youtubeId: req.body.track.youtubeId ? String(req.body.track.youtubeId).slice(0, 40) : undefined,
+        url: req.body.track.url ? String(req.body.track.url).slice(0, 500) : undefined,
+        duration: Number(req.body.track.duration) || 180,
+      };
+    }
+    if (!noteText && !track) {
+      return res.status(400).json({ error: "Add a short note or pick a song." });
+    }
+    const note = socialDb.upsertMusicNote(req.user.id, noteText, track, isLive, getOnlineSet());
+    ioRef?.emit("note_updated", { userId: req.user.id });
+    res.json({ note });
+  });
+
+  app.delete("/api/social/notes", authenticateToken, ensureProfile, (req: any, res: Response) => {
+    socialDb.clearMusicNote(req.user.id);
+    ioRef?.emit("note_updated", { userId: req.user.id });
+    res.json({ success: true });
+  });
 }
 
 // ── Socket.IO Real-Time Engine (JWT Authenticated) ────────────────────────────
 export function attachSocialSocket(io: any, jwtSecret: string) {
   ioRef = io;
-  const rooms = new Map<string, Set<string>>();
+  interface LiveRoomState {
+    id: string;
+    name: string;
+    hostId: string;
+    chatId?: string;
+    track?: any;
+    queue: any[];
+    status: "playing" | "paused";
+    position: number;
+    updatedAt: number;
+    members: Map<string, any>;
+    chat: Array<{
+      id: string;
+      userId: string;
+      displayName: string;
+      avatarUrl?: string;
+      avatarColor?: string;
+      text: string;
+      createdAt: string;
+    }>;
+    createdAt: string;
+  }
+
+  const rooms = new Map<string, LiveRoomState>();
+
+  const serializeRoom = (r: LiveRoomState) => {
+    const elapsed = r.status === "playing" ? Math.max(0, (Date.now() - r.updatedAt) / 1000) : 0;
+    const livePos = r.track?.duration
+      ? Math.min(r.track.duration, r.position + elapsed)
+      : r.position + elapsed;
+    return {
+      id: r.id,
+      name: r.name,
+      hostId: r.hostId,
+      chatId: r.chatId,
+      track: r.track,
+      queue: r.queue,
+      status: r.status,
+      position: Math.round(livePos * 10) / 10,
+      updatedAt: new Date(r.updatedAt).toISOString(),
+      members: Array.from(r.members.values()),
+      createdAt: r.createdAt,
+    };
+  };
+
+  const broadcastLiveRoomsHint = () => {
+    io.emit("live_rooms_changed");
+  };
 
   // Strict JWT authentication on Socket.IO handshake
   io.use((socket: any, next: (err?: Error) => void) => {
@@ -911,33 +1566,308 @@ export function attachSocialSocket(io: any, jwtSecret: string) {
       io.emit("now_playing_update", { userId, currentlyPlaying: clean });
     });
 
-    // Listening Rooms (synced music playback — NOT voice/video calls)
+    // ── Live Listening Rooms (Real-time synced Play Together & Group Rooms) ──
+    socket.on("get_live_rooms", () => {
+      const activeList = Array.from(rooms.values()).map(serializeRoom);
+      socket.emit("live_rooms_list", { rooms: activeList });
+    });
+
     socket.on("create_room", ({ room }: { room: any }) => {
       if (!room?.id) return;
-      socket.join(`room:${room.id}`);
-      if (!rooms.has(room.id)) rooms.set(room.id, new Set());
-      rooms.get(room.id)!.add(socket.id);
-      io.to(`room:${room.id}`).emit("room_created", { room });
+      const memberProfile = socialDb.getProfile(userId, getOnlineSet(), false) || {
+        id: userId,
+        displayName,
+        username: profile?.username || displayName,
+        avatarColor: profile?.avatarColor || "from-pink-500 to-purple-600",
+        avatarUrl: profile?.avatarUrl,
+        isOnline: true,
+      };
+      const live: LiveRoomState = {
+        id: String(room.id),
+        name: String(room.name || `${displayName}'s Room`).slice(0, 60),
+        hostId: userId,
+        chatId: room.chatId ? String(room.chatId) : undefined,
+        track: room.track?.title ? room.track : undefined,
+        queue: Array.isArray(room.queue) ? room.queue.slice(0, 50) : [],
+        status: room.status === "paused" ? "paused" : "playing",
+        position: Math.max(0, Number(room.position) || 0),
+        updatedAt: Date.now(),
+        members: new Map([[userId, memberProfile]]),
+        chat: [],
+        createdAt: room.createdAt || new Date().toISOString(),
+      };
+      rooms.set(live.id, live);
+      socket.join(`room:${live.id}`);
+      io.to(`room:${live.id}`).emit("room_state", { room: serializeRoom(live), chat: live.chat });
+      broadcastLiveRoomsHint();
     });
 
-    socket.on("join_room", ({ roomId, user }: { roomId: string; user: any }) => {
+    socket.on("join_room", ({ roomId, user }: { roomId: string; user?: any }) => {
       if (!roomId) return;
+      const r = rooms.get(roomId);
+      if (!r) {
+        socket.emit("room_error", { roomId, message: "This listening room has ended or does not exist." });
+        return;
+      }
+      const memberProfile =
+        socialDb.getProfile(userId, getOnlineSet(), false) ||
+        user || { id: userId, displayName, avatarColor: "from-purple-500 to-pink-500", isOnline: true };
+      r.members.set(userId, memberProfile);
       socket.join(`room:${roomId}`);
-      if (!rooms.has(roomId)) rooms.set(roomId, new Set());
-      rooms.get(roomId)!.add(socket.id);
-      socket.to(`room:${roomId}`).emit("user_joined_room", { user });
+      // Send full state (with interpolated live position) to the joiner
+      socket.emit("room_state", { room: serializeRoom(r), chat: r.chat });
+      // Notify everyone else in the room
+      socket.to(`room:${roomId}`).emit("user_joined_room", { user: memberProfile, room: serializeRoom(r) });
+      broadcastLiveRoomsHint();
     });
 
+    socket.on("room_invite", ({ roomId, toUserIds, chatId }: { roomId: string; toUserIds?: string[]; chatId?: string }) => {
+      const r = rooms.get(roomId);
+      if (!r) return;
+      const hostProfile = socialDb.getProfile(userId, getOnlineSet(), false) || {
+        id: userId,
+        displayName,
+        avatarColor: "from-pink-500 to-purple-600",
+        isOnline: true,
+      };
+      const serialized = serializeRoom(r);
+      const targets = new Set<string>(Array.isArray(toUserIds) ? toUserIds.map(String) : []);
+      if (chatId && socialDb.isChatMember(chatId, userId)) {
+        for (const mid of socialDb.getChatMemberIds(chatId)) {
+          if (mid !== userId) targets.add(mid);
+        }
+      }
+      for (const targetId of targets) {
+        if (targetId === userId) continue;
+        emitToUser(targetId, "room_invite", {
+          roomId: r.id,
+          roomName: r.name,
+          host: hostProfile,
+          track: r.track,
+          memberCount: r.members.size,
+          sentAt: new Date().toISOString(),
+        });
+      }
+      if (chatId && socialDb.isChatMember(chatId, userId)) {
+        const inviteText = `🎧 Listen Together in "${r.name}"${r.track?.title ? ` — ${r.track.title}` : ""}`;
+        const msg = socialDb.createMessage({
+          chatId,
+          senderId: userId,
+          type: "text",
+          text: inviteText,
+          payload: { roomInvite: { roomId: r.id, roomName: r.name, trackTitle: r.track?.title, hostName: hostProfile.displayName } },
+        });
+        for (const mid of socialDb.getChatMemberIds(chatId)) {
+          emitToUser(mid, "new_message", { chatId, message: msg, sender: hostProfile });
+        }
+      }
+      void serialized;
+    });
+
+    socket.on("room_play_pause", ({ roomId, status, position }: { roomId: string; status: "playing" | "paused"; position?: number }) => {
+      const r = rooms.get(roomId);
+      if (!r || !r.members.has(userId)) return;
+      r.status = status === "paused" ? "paused" : "playing";
+      if (typeof position === "number" && Number.isFinite(position)) {
+        r.position = Math.max(0, position);
+      }
+      r.updatedAt = Date.now();
+      io.to(`room:${roomId}`).emit("room_sync", {
+        roomId,
+        status: r.status,
+        position: r.position,
+        track: r.track,
+        updatedAt: new Date(r.updatedAt).toISOString(),
+        actorId: userId,
+      });
+    });
+
+    socket.on("room_seek", ({ roomId, position }: { roomId: string; position: number }) => {
+      const r = rooms.get(roomId);
+      if (!r || !r.members.has(userId)) return;
+      r.position = Math.max(0, Number(position) || 0);
+      r.updatedAt = Date.now();
+      io.to(`room:${roomId}`).emit("room_sync", {
+        roomId,
+        status: r.status,
+        position: r.position,
+        track: r.track,
+        updatedAt: new Date(r.updatedAt).toISOString(),
+        actorId: userId,
+      });
+    });
+
+    socket.on("room_change_track", ({ roomId, track, position, status }: { roomId: string; track: any; position?: number; status?: "playing" | "paused" }) => {
+      const r = rooms.get(roomId);
+      if (!r || !r.members.has(userId) || !track) return;
+      r.track = track;
+      r.position = Math.max(0, Number(position) || 0);
+      r.status = status === "paused" ? "paused" : "playing";
+      r.updatedAt = Date.now();
+      io.to(`room:${roomId}`).emit("room_state", { room: serializeRoom(r), chat: r.chat });
+      broadcastLiveRoomsHint();
+    });
+
+    socket.on("room_queue_add", ({ roomId, track }: { roomId: string; track: any }) => {
+      const r = rooms.get(roomId);
+      if (!r || !r.members.has(userId) || !track?.title) return;
+      const exists = r.queue.some(
+        (t) => t.id === track.id || (track.youtubeId && t.youtubeId === track.youtubeId)
+      );
+      if (!exists) {
+        r.queue.push(track);
+        if (r.queue.length > 50) r.queue = r.queue.slice(0, 50);
+      }
+      io.to(`room:${roomId}`).emit("room_queue_updated", { roomId, queue: r.queue });
+    });
+
+    socket.on("room_queue_remove", ({ roomId, trackId }: { roomId: string; trackId: string }) => {
+      const r = rooms.get(roomId);
+      if (!r || !r.members.has(userId)) return;
+      r.queue = r.queue.filter((t) => t.id !== trackId);
+      io.to(`room:${roomId}`).emit("room_queue_updated", { roomId, queue: r.queue });
+    });
+
+    socket.on("room_queue_next", ({ roomId }: { roomId: string }) => {
+      const r = rooms.get(roomId);
+      if (!r || !r.members.has(userId)) return;
+      if (r.queue.length === 0) return;
+      const next = r.queue.shift();
+      r.track = next;
+      r.position = 0;
+      r.status = "playing";
+      r.updatedAt = Date.now();
+      io.to(`room:${roomId}`).emit("room_state", { room: serializeRoom(r), chat: r.chat });
+      broadcastLiveRoomsHint();
+    });
+
+    socket.on("room_react", ({ roomId, emoji }: { roomId: string; emoji: string }) => {
+      const r = rooms.get(roomId);
+      if (!r || !r.members.has(userId) || !emoji) return;
+      io.to(`room:${roomId}`).emit("room_reaction", {
+        id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        roomId,
+        emoji: String(emoji).slice(0, 8),
+        userId,
+        displayName,
+      });
+    });
+
+    socket.on("room_chat", ({ roomId, text }: { roomId: string; text: string }) => {
+      const r = rooms.get(roomId);
+      if (!r || !r.members.has(userId)) return;
+      const clean = String(text || "").trim().slice(0, 500);
+      if (!clean) return;
+      const msg = {
+        id: `rc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        userId,
+        displayName,
+        avatarUrl: profile?.avatarUrl,
+        avatarColor: profile?.avatarColor || "from-purple-500 to-pink-500",
+        text: clean,
+        createdAt: new Date().toISOString(),
+      };
+      r.chat.push(msg);
+      if (r.chat.length > 100) r.chat = r.chat.slice(-100);
+      io.to(`room:${roomId}`).emit("room_chat_message", { roomId, message: msg });
+    });
+
+    // Legacy sync compatibility
     socket.on("sync_position", ({ roomId, position, status }: { roomId: string; position: number; status: string }) => {
-      if (!roomId) return;
-      socket.to(`room:${roomId}`).emit("room_sync", { position, status });
+      const r = rooms.get(roomId);
+      if (!r) return;
+      r.position = Math.max(0, Number(position) || 0);
+      r.status = status === "paused" ? "paused" : "playing";
+      r.updatedAt = Date.now();
+      socket.to(`room:${roomId}`).emit("room_sync", {
+        roomId,
+        position: r.position,
+        status: r.status,
+        track: r.track,
+        updatedAt: new Date(r.updatedAt).toISOString(),
+        actorId: userId,
+      });
+    });
+
+    socket.on("end_room", ({ roomId }: { roomId: string }) => {
+      const r = rooms.get(roomId);
+      if (!r) return;
+      if (r.hostId !== userId) return;
+      io.to(`room:${roomId}`).emit("room_ended", { roomId, reason: `${displayName} ended the room` });
+      rooms.delete(roomId);
+      broadcastLiveRoomsHint();
     });
 
     socket.on("leave_room", ({ roomId }: { roomId: string }) => {
       if (!roomId) return;
       socket.leave(`room:${roomId}`);
-      rooms.get(roomId)?.delete(socket.id);
-      io.to(`room:${roomId}`).emit("user_left_room", { userId });
+      const r = rooms.get(roomId);
+      if (!r) return;
+      r.members.delete(userId);
+      if (r.members.size === 0) {
+        rooms.delete(roomId);
+      } else {
+        if (r.hostId === userId) {
+          const nextHostId = Array.from(r.members.keys())[0];
+          r.hostId = nextHostId;
+          io.to(`room:${roomId}`).emit("room_state", { room: serializeRoom(r), chat: r.chat });
+        } else {
+          io.to(`room:${roomId}`).emit("user_left_room", { userId, room: serializeRoom(r) });
+        }
+      }
+      broadcastLiveRoomsHint();
+    });
+
+    // ── WebRTC Voice & Video Call Signaling (peer-to-peer over /social-ws) ──
+    socket.on("call:invite", (payload: { callId: string; toUserId: string; chatId: string; mode: "audio" | "video" }) => {
+      if (!payload?.toUserId || !payload?.callId) return;
+      const callerProfile = socialDb.getProfile(userId, getOnlineSet(), false);
+      emitToUser(payload.toUserId, "call:incoming", {
+        callId: payload.callId,
+        chatId: payload.chatId,
+        mode: payload.mode === "video" ? "video" : "audio",
+        from: callerProfile || { id: userId, displayName },
+      });
+    });
+
+    socket.on("call:accept", (payload: { callId: string; toUserId: string }) => {
+      if (!payload?.toUserId || !payload?.callId) return;
+      emitToUser(payload.toUserId, "call:accepted", { callId: payload.callId, fromUserId: userId });
+    });
+
+    socket.on("call:decline", (payload: { callId: string; toUserId: string; reason?: string }) => {
+      if (!payload?.toUserId || !payload?.callId) return;
+      emitToUser(payload.toUserId, "call:declined", { callId: payload.callId, fromUserId: userId, reason: payload.reason || "declined" });
+    });
+
+    socket.on("call:offer", (payload: { callId: string; toUserId: string; sdp: any }) => {
+      if (!payload?.toUserId || !payload?.sdp) return;
+      emitToUser(payload.toUserId, "call:offer", { callId: payload.callId, fromUserId: userId, sdp: payload.sdp });
+    });
+
+    socket.on("call:answer", (payload: { callId: string; toUserId: string; sdp: any }) => {
+      if (!payload?.toUserId || !payload?.sdp) return;
+      emitToUser(payload.toUserId, "call:answer", { callId: payload.callId, fromUserId: userId, sdp: payload.sdp });
+    });
+
+    socket.on("call:ice", (payload: { callId: string; toUserId: string; candidate: any }) => {
+      if (!payload?.toUserId || !payload?.candidate) return;
+      emitToUser(payload.toUserId, "call:ice", { callId: payload.callId, fromUserId: userId, candidate: payload.candidate });
+    });
+
+    socket.on("call:end", (payload: { callId: string; toUserId: string }) => {
+      if (!payload?.toUserId || !payload?.callId) return;
+      emitToUser(payload.toUserId, "call:ended", { callId: payload.callId, fromUserId: userId });
+    });
+
+    socket.on("call:media_toggle", (payload: { callId: string; toUserId: string; audioMuted?: boolean; videoMuted?: boolean }) => {
+      if (!payload?.toUserId || !payload?.callId) return;
+      emitToUser(payload.toUserId, "call:media_toggle", {
+        callId: payload.callId,
+        fromUserId: userId,
+        audioMuted: payload.audioMuted,
+        videoMuted: payload.videoMuted,
+      });
     });
 
     socket.on("disconnect", () => {
@@ -948,6 +1878,23 @@ export function attachSocialSocket(io: any, jwtSecret: string) {
           onlineUserSockets.delete(userId);
           const lastSeen = socialDb.setLastSeen(userId);
           io.emit("presence_update", { userId, isOnline: false, lastSeen });
+          // Clean up rooms if user completely disconnected
+          for (const [rid, r] of rooms.entries()) {
+            if (r.members.has(userId)) {
+              r.members.delete(userId);
+              if (r.members.size === 0) {
+                rooms.delete(rid);
+              } else {
+                if (r.hostId === userId) {
+                  r.hostId = Array.from(r.members.keys())[0];
+                  io.to(`room:${rid}`).emit("room_state", { room: serializeRoom(r), chat: r.chat });
+                } else {
+                  io.to(`room:${rid}`).emit("user_left_room", { userId, room: serializeRoom(r) });
+                }
+              }
+            }
+          }
+          broadcastLiveRoomsHint();
         }
       }
       console.log(`[Social WS] Disconnected: ${displayName} (${userId})`);

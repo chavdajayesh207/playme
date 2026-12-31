@@ -182,7 +182,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
   if (!isOpen) return null;
 
   return (
-    <div id="auth-modal-overlay" className="fixed inset-0 bg-black/80 backdrop-blur-2xl z-50 flex items-center justify-center p-4">
+    <div id="auth-modal-overlay" className="fixed inset-0 bg-black/82 backdrop-blur-md z-[160] flex items-center justify-center p-4">
       <motion.div
         initial={{ opacity: 0, scale: 0.95, y: 20 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -591,7 +591,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
           {/* Abstract background blobs */}
           <div className="absolute top-[-20%] left-[-20%] w-[140%] h-[140%] bg-gradient-to-br from-[#00f2ff]/20 via-purple-600/10 to-transparent hidden md:block blur-[80px] pointer-events-none" />
           
-          <div className="w-full h-full rounded-[24px] border border-white/10 bg-black/40 backdrop-blur-3xl flex flex-col items-center justify-center p-8 relative overflow-hidden shadow-2xl">
+          <div className="w-full h-full rounded-[24px] border border-white/10 bg-black/45 backdrop-blur-lg flex flex-col items-center justify-center p-8 relative overflow-hidden shadow-2xl">
             {/* Dynamic rings */}
             <div className="absolute inset-0 flex items-center justify-center opacity-30">
               <div className="w-[120%] aspect-square rounded-full border border-[#00f2ff]/30 animate-[spin_10s_linear_infinite] border-dashed" />

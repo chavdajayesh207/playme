@@ -92,6 +92,8 @@ export const SocialPeoplePage: React.FC = () => {
     updateMyProfile,
     uploadMyAvatar,
     startRoom,
+    joinRoom,
+    liveRooms,
   } = useSocial();
 
   const [query, setQuery] = useState('');
@@ -425,7 +427,7 @@ export const SocialPeoplePage: React.FC = () => {
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search registered users by name, @username, email, or phone..."
+                placeholder="Search name, @username, email..."
                 className="bg-transparent text-[13px] text-white placeholder-white/30 outline-none flex-1"
               />
               {searching && <Loader2 size={14} className="text-pink-400 animate-spin shrink-0" />}
@@ -640,15 +642,23 @@ export const SocialPeoplePage: React.FC = () => {
                     variant="listening"
                     onMessage={() => handleOpenMessage(u.id)}
                     onJoin={() => {
+                      const existingRoom = liveRooms.find((r) => Array.isArray(r.members) && r.members.some((m) => m.id === u.id));
+                      if (existingRoom) {
+                        joinRoom(existingRoom);
+                        return;
+                      }
                       if (u.currentlyPlaying) {
-                        startRoom({
-                          id: u.currentlyPlaying.trackId,
-                          title: u.currentlyPlaying.title,
-                          artist: u.currentlyPlaying.artist,
-                          coverUrl: u.currentlyPlaying.coverUrl || '',
-                          duration: 210,
-                          youtubeId: u.currentlyPlaying.youtubeId,
-                        });
+                        startRoom(
+                          {
+                            id: u.currentlyPlaying.trackId,
+                            title: u.currentlyPlaying.title,
+                            artist: u.currentlyPlaying.artist,
+                            coverUrl: u.currentlyPlaying.coverUrl || '',
+                            duration: 210,
+                            youtubeId: u.currentlyPlaying.youtubeId,
+                          },
+                          { inviteUserIds: [u.id] }
+                        );
                       }
                     }}
                   />

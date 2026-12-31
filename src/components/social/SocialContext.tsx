@@ -9,6 +9,9 @@ import type {
   FriendRequest,
   OutgoingFriendRequest,
   ListeningRoom,
+  RoomChatMessage,
+  RoomReactionEvent,
+  RoomInvite,
   SharedTrack,
   SharedPlaylist,
   SharedMusicLink,
@@ -102,6 +105,13 @@ interface SocialContextType {
   activeChatId: string | null;
   setActiveChatId: (chatId: string | null) => void;
   activeRoom: ListeningRoom | null;
+  roomMinimized: boolean;
+  setRoomMinimized: (v: boolean) => void;
+  roomInvite: RoomInvite | null;
+  dismissRoomInvite: () => void;
+  roomMessages: RoomChatMessage[];
+  roomReactions: RoomReactionEvent[];
+  liveRooms: ListeningRoom[];
   typingUsers: Record<string, Array<{ userId: string; displayName: string }>>;
   totalUnread: number;
   notificationsEnabled: boolean;
@@ -120,10 +130,20 @@ interface SocialContextType {
   loadOlderMessages: (chatId: string) => Promise<boolean>;
   searchChatMessages: (chatId: string, q: string) => Promise<Message[]>;
   addReaction: (chatId: string, messageId: string, emoji: string) => Promise<void>;
-  deleteMessage: (chatId: string, messageId: string) => Promise<void>;
+  deleteMessage: (chatId: string, messageId: string, scope?: 'me' | 'everyone') => Promise<void>;
+  deleteMessagesBulk: (chatId: string, messageIds: string[], scope: 'me' | 'everyone') => Promise<void>;
+  forwardMessages: (sourceChatId: string, messageIds: string[], targetChatIds: string[]) => Promise<number>;
   markAsRead: (chatId: string) => Promise<void>;
   togglePinChat: (chatId: string, pinned: boolean) => Promise<void>;
   toggleMuteChat: (chatId: string, muted: boolean) => Promise<void>;
+  updateChatSettings: (chatId: string, updates: { pinned?: boolean; muted?: boolean; mutedUntil?: string | null; muteSound?: boolean; wallpaper?: string | null; autoDeleteSec?: number }) => Promise<void>;
+  clearChatHistory: (chatId: string, scope: 'me' | 'everyone') => Promise<void>;
+  deleteChat: (chatId: string) => Promise<void>;
+  contactNicknames: Record<string, string>;
+  getDisplayName: (user?: SocialUser | null) => string;
+  setContactNickname: (targetUserId: string, nickname: string) => Promise<void>;
+  reportUser: (targetUserId: string | null, chatId: string | null, reason: string) => Promise<void>;
+  shareContactToChat: (targetChatId: string, user: SocialUser) => Promise<void>;
   sendTyping: (chatId: string) => void;
   sendStopTyping: (chatId: string) => void;
   searchUsers: (query: string) => Promise<SocialUser[]>;
@@ -141,9 +161,20 @@ interface SocialContextType {
   updateMyProfile: (updates: { displayName?: string; username?: string; bio?: string; phoneNumber?: string }) => Promise<void>;
   uploadMyAvatar: (file: File) => Promise<string>;
   getUserById: (id: string) => SocialUser | undefined;
-  startRoom: (track: SharedTrack) => void;
-  joinRoom: (room: ListeningRoom) => void;
+  startRoom: (track: SharedTrack, opts?: { name?: string; chatId?: string; inviteUserIds?: string[] }) => void;
+  joinRoom: (roomOrId: ListeningRoom | string) => void;
   leaveRoom: () => void;
+  endRoom: () => void;
+  syncRoomPlayback: (status: 'playing' | 'paused', position: number) => void;
+  seekRoom: (position: number) => void;
+  changeRoomTrack: (track: SharedTrack) => void;
+  addTrackToRoomQueue: (track: SharedTrack) => void;
+  removeTrackFromRoomQueue: (trackId: string) => void;
+  nextRoomTrack: () => void;
+  inviteToRoom: (toUserIds: string[], chatId?: string) => void;
+  sendRoomReaction: (emoji: string) => void;
+  sendRoomChat: (text: string) => void;
+  refreshLiveRooms: () => void;
   openChatRequested: boolean;
   clearOpenChatRequested: () => void;
   requestOpenChat: (chatId: string) => void;
@@ -164,9 +195,15 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [outgoingRequests, setOutgoingRequests] = useState<OutgoingFriendRequest[]>([]);
   const [discoverable, setDiscoverable] = useState<SocialUser[]>([]);
   const [invites, setInvites] = useState<ContactInviteRecord[]>([]);
+  const [contactNicknames, setContactNicknames] = useState<Record<string, string>>({});
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
   const [openChatRequested, setOpenChatRequested] = useState(false);
   const [activeRoom, setActiveRoom] = useState<ListeningRoom | null>(null);
+  const [roomMinimized, setRoomMinimized] = useState(false);
+  const [roomInvite, setRoomInvite] = useState<RoomInvite | null>(null);
+  const [roomMessages, setRoomMessages] = useState<RoomChatMessage[]>([]);
+  const [roomReactions, setRoomReactions] = useState<RoomReactionEvent[]>([]);
+  const [liveRooms, setLiveRooms] = useState<ListeningRoom[]>([]);
   const [typingUsers, setTypingUsers] = useState<Record<string, Array<{ userId: string; displayName: string }>>>({});
   const [toast, setToast] = useState<SocialNotificationToast | null>(null);
   const [soundEnabled, setSoundEnabled] = useState(() => {
@@ -177,12 +214,14 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   );
 
   const activeChatIdRef = useRef<string | null>(null);
+  const activeRoomIdRef = useRef<string | null>(null);
   const toastTimerRef = useRef<any>(null);
   const typingTimersRef = useRef<Map<string, any>>(new Map());
   const soundEnabledRef = useRef(soundEnabled);
   const meRef = useRef<SocialUser | null>(null);
 
   useEffect(() => { activeChatIdRef.current = activeChatId; }, [activeChatId]);
+  useEffect(() => { activeRoomIdRef.current = activeRoom?.id || null; }, [activeRoom?.id]);
   useEffect(() => {
     soundEnabledRef.current = soundEnabled;
     try { localStorage.setItem('playme_social_sound', soundEnabled ? '1' : '0'); } catch {}
@@ -243,6 +282,12 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setOutgoingRequests(data.outgoingRequests || []);
       setDiscoverable(data.discoverable || []);
       setInvites(data.invites || []);
+      try {
+        const nickRes = await apiFetch<{ nicknames: Record<string, string> }>('/api/social/contacts/nicknames');
+        setContactNicknames(nickRes.nicknames || {});
+      } catch {
+        // non-fatal
+      }
     } catch (err: any) {
       setError(err.message || 'Failed to load social data');
     } finally {
@@ -260,7 +305,14 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setOutgoingRequests([]);
       setDiscoverable([]);
       setInvites([]);
+      setContactNicknames({});
       setActiveChatId(null);
+      setActiveRoom(null);
+      setRoomMinimized(false);
+      setRoomInvite(null);
+      setRoomMessages([]);
+      setRoomReactions([]);
+      setLiveRooms([]);
       disconnectSocket();
       return;
     }
@@ -279,13 +331,16 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       let chatFound = false;
       let isMuted = false;
+      let isMuteSound = false;
 
       setChats((prev) => {
         const idx = prev.findIndex((c) => c.id === chatId);
         if (idx === -1) return prev;
         chatFound = true;
         const target = prev[idx];
-        isMuted = !!target.isMuted;
+        const mutedByTime = !!(target.mutedUntil && new Date(target.mutedUntil).getTime() > Date.now());
+        isMuted = !!target.isMuted || mutedByTime;
+        isMuteSound = !!target.muteSound;
         if (target.messages.some((m) => m.id === message.id)) return prev;
         const updated: Chat = {
           ...target,
@@ -316,7 +371,7 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             avatarColor: sender?.avatarColor,
             kind: 'message',
           });
-          if (soundEnabledRef.current) playNotificationChime();
+          if (soundEnabledRef.current && !isMuteSound) playNotificationChime();
           if (typeof Notification !== 'undefined' && Notification.permission === 'granted' && document.hidden) {
             try {
               const n = new Notification(`PlayMe · ${senderName}`, { body: preview, icon: '/favicon.svg' });
@@ -431,6 +486,20 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       );
     };
 
+    const onDeletedForMe = ({ chatId, messageId }: { chatId: string; messageId: string }) => {
+      setChats((prev) =>
+        prev.map((c) => {
+          if (c.id !== chatId) return c;
+          const nextMsgs = c.messages.filter((m) => m.id !== messageId);
+          return {
+            ...c,
+            messages: nextMsgs,
+            lastMessage: c.lastMessage?.id === messageId ? nextMsgs[nextMsgs.length - 1] : c.lastMessage,
+          };
+        })
+      );
+    };
+
     const onPresence = ({ userId, isOnline, lastSeen }: { userId: string; isOnline: boolean; lastSeen?: string }) => {
       const patchUser = (u: SocialUser) =>
         u.id === userId ? { ...u, isOnline, lastSeen: lastSeen || u.lastSeen } : u;
@@ -474,52 +543,191 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
     };
 
-    const onRoomSync = ({ position, status }: { position: number; status: string }) => {
-      setActiveRoom((prev) => (prev ? { ...prev, position, status: status as any } : prev));
+    const onRoomState = ({ room, chat }: { room: ListeningRoom; chat?: RoomChatMessage[] }) => {
+      if (!room) return;
+      setActiveRoom(room);
+      if (Array.isArray(chat)) setRoomMessages(chat);
     };
 
-    const onJoinedRoom = ({ user: joined }: { user: SocialUser }) => {
-      setActiveRoom((prev) => (prev ? { ...prev, members: [...prev.members.filter((m) => m.id !== joined.id), joined] } : prev));
+    const onRoomSync = ({
+      roomId,
+      position,
+      status,
+      track,
+      updatedAt,
+    }: {
+      roomId?: string;
+      position: number;
+      status: string;
+      track?: SharedTrack;
+      updatedAt?: string;
+    }) => {
+      setActiveRoom((prev) => {
+        if (!prev) return prev;
+        if (roomId && prev.id !== roomId) return prev;
+        return {
+          ...prev,
+          position,
+          status: status === 'paused' ? 'paused' : 'playing',
+          ...(track ? { track } : {}),
+          ...(updatedAt ? { updatedAt } : {}),
+        };
+      });
     };
 
-    const onLeftRoom = ({ userId }: { userId: string }) => {
-      setActiveRoom((prev) => (prev ? { ...prev, members: prev.members.filter((m) => m.id !== userId) } : prev));
+    const onRoomQueueUpdated = ({ roomId, queue }: { roomId: string; queue: SharedTrack[] }) => {
+      setActiveRoom((prev) => (prev && prev.id === roomId ? { ...prev, queue } : prev));
+    };
+
+    const onJoinedRoom = ({ user: joined, room }: { user: SocialUser; room?: ListeningRoom }) => {
+      if (room) {
+        setActiveRoom(room);
+      } else {
+        setActiveRoom((prev) => (prev ? { ...prev, members: [...prev.members.filter((m) => m.id !== joined.id), joined] } : prev));
+      }
+    };
+
+    const onLeftRoom = ({ userId, room }: { userId: string; room?: ListeningRoom }) => {
+      if (room) {
+        setActiveRoom(room);
+      } else {
+        setActiveRoom((prev) => (prev ? { ...prev, members: prev.members.filter((m) => m.id !== userId) } : prev));
+      }
+    };
+
+    const onRoomEnded = ({ roomId, reason }: { roomId: string; reason?: string }) => {
+      setActiveRoom((prev) => (prev && prev.id === roomId ? null : prev));
+      setRoomMinimized(false);
+      setRoomMessages([]);
+      setRoomReactions([]);
+      showToast({
+        title: 'Room Ended',
+        body: reason || 'The listening room has ended',
+        kind: 'system',
+      });
+    };
+
+    const onRoomError = ({ message }: { message?: string }) => {
+      setActiveRoom(null);
+      setRoomMinimized(false);
+      showToast({
+        title: 'Room Unavailable',
+        body: message || 'Could not join listening room',
+        kind: 'system',
+      });
+    };
+
+    const onRoomReaction = (evt: RoomReactionEvent) => {
+      setRoomReactions((prev) => [...prev.slice(-18), evt]);
+      window.setTimeout(() => {
+        setRoomReactions((prev) => prev.filter((r) => r.id !== evt.id));
+      }, 2200);
+    };
+
+    const onRoomChatMessage = ({ roomId, message }: { roomId: string; message: RoomChatMessage }) => {
+      if (activeRoomIdRef.current !== roomId) return;
+      setRoomMessages((msgs) => (msgs.some((m) => m.id === message.id) ? msgs : [...msgs.slice(-99), message]));
+    };
+
+    const onRoomInvite = (invite: RoomInvite) => {
+      setRoomInvite(invite);
+      if (soundEnabledRef.current) playNotificationChime();
+    };
+
+    const onLiveRoomsList = ({ rooms: list }: { rooms: ListeningRoom[] }) => {
+      setLiveRooms(Array.isArray(list) ? list : []);
+    };
+
+    const onLiveRoomsChanged = () => {
+      socket.emit('get_live_rooms');
+    };
+
+    const onProfileUpdated = ({ profile }: { profile: SocialUser }) => {
+      if (!profile?.id) return;
+      setMe((prev) => (prev && prev.id === profile.id ? { ...prev, ...profile } : prev));
+      setContacts((prev) => prev.map((c) => (c.id === profile.id ? { ...c, ...profile } : c)));
+      setChats((prev) =>
+        prev.map((chat) => ({
+          ...chat,
+          members: chat.members.map((m) => (m.id === profile.id ? { ...m, ...profile } : m)),
+        }))
+      );
+    };
+
+    const onChatCleared = ({ chatId }: { chatId: string }) => {
+      setChats((prev) =>
+        prev.map((c) =>
+          c.id !== chatId ? c : { ...c, messages: [], lastMessage: undefined, unreadCount: 0 }
+        )
+      );
+    };
+
+    const onChatRemoved = ({ chatId }: { chatId: string }) => {
+      setChats((prev) => prev.filter((c) => c.id !== chatId));
+      setActiveChatId((cur) => (cur === chatId ? null : cur));
     };
 
     socket.on('new_message', onNewMessage);
     socket.on('chat_created', onChatCreatedOrUpdated);
     socket.on('chat_updated', onChatCreatedOrUpdated);
+    socket.on('chat_cleared', onChatCleared);
+    socket.on('chat_removed', onChatRemoved);
     socket.on('typing', onTyping);
     socket.on('stop_typing', onStopTyping);
     socket.on('messages_delivered', onDelivered);
     socket.on('messages_read', onRead);
     socket.on('message_reaction', onReaction);
     socket.on('message_deleted', onDeleted);
+    socket.on('message_deleted_for_me', onDeletedForMe);
     socket.on('presence_update', onPresence);
     socket.on('now_playing_update', onNowPlaying);
     socket.on('friend_request_received', onFriendRequest);
     socket.on('friend_request_updated', onFriendUpdated);
+    socket.on('room_state', onRoomState);
     socket.on('room_sync', onRoomSync);
+    socket.on('room_queue_updated', onRoomQueueUpdated);
     socket.on('user_joined_room', onJoinedRoom);
     socket.on('user_left_room', onLeftRoom);
+    socket.on('room_ended', onRoomEnded);
+    socket.on('room_error', onRoomError);
+    socket.on('room_reaction', onRoomReaction);
+    socket.on('room_chat_message', onRoomChatMessage);
+    socket.on('room_invite', onRoomInvite);
+    socket.on('live_rooms_list', onLiveRoomsList);
+    socket.on('live_rooms_changed', onLiveRoomsChanged);
+    socket.on('profile_updated', onProfileUpdated);
+    if (socket.connected) socket.emit('get_live_rooms');
 
     return () => {
       socket.off('new_message', onNewMessage);
       socket.off('chat_created', onChatCreatedOrUpdated);
       socket.off('chat_updated', onChatCreatedOrUpdated);
+      socket.off('chat_cleared', onChatCleared);
+      socket.off('chat_removed', onChatRemoved);
       socket.off('typing', onTyping);
       socket.off('stop_typing', onStopTyping);
       socket.off('messages_delivered', onDelivered);
       socket.off('messages_read', onRead);
       socket.off('message_reaction', onReaction);
       socket.off('message_deleted', onDeleted);
+      socket.off('message_deleted_for_me', onDeletedForMe);
       socket.off('presence_update', onPresence);
       socket.off('now_playing_update', onNowPlaying);
       socket.off('friend_request_received', onFriendRequest);
       socket.off('friend_request_updated', onFriendUpdated);
+      socket.off('room_state', onRoomState);
       socket.off('room_sync', onRoomSync);
+      socket.off('room_queue_updated', onRoomQueueUpdated);
       socket.off('user_joined_room', onJoinedRoom);
       socket.off('user_left_room', onLeftRoom);
+      socket.off('room_ended', onRoomEnded);
+      socket.off('room_error', onRoomError);
+      socket.off('room_reaction', onRoomReaction);
+      socket.off('room_chat_message', onRoomChatMessage);
+      socket.off('room_invite', onRoomInvite);
+      socket.off('live_rooms_list', onLiveRoomsList);
+      socket.off('live_rooms_changed', onLiveRoomsChanged);
+      socket.off('profile_updated', onProfileUpdated);
     };
   }, [isAuthenticated, token, user?.uid, refreshSocial, showToast, requestOpenChat]);
 
@@ -698,8 +906,51 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     });
   }, []);
 
-  const deleteMessage = useCallback(async (chatId: string, messageId: string) => {
-    await apiFetch(`/api/social/chats/${chatId}/messages/${messageId}`, { method: 'DELETE' });
+  const deleteMessage = useCallback(async (chatId: string, messageId: string, scope: 'me' | 'everyone' = 'everyone') => {
+    await apiFetch(`/api/social/chats/${chatId}/messages/${messageId}?scope=${scope}`, { method: 'DELETE' });
+    if (scope === 'me') {
+      setChats((prev) =>
+        prev.map((c) => {
+          if (c.id !== chatId) return c;
+          const nextMsgs = c.messages.filter((m) => m.id !== messageId);
+          return {
+            ...c,
+            messages: nextMsgs,
+            lastMessage: c.lastMessage?.id === messageId ? nextMsgs[nextMsgs.length - 1] : c.lastMessage,
+          };
+        })
+      );
+    }
+  }, []);
+
+  const deleteMessagesBulk = useCallback(async (chatId: string, messageIds: string[], scope: 'me' | 'everyone') => {
+    await Promise.all(
+      messageIds.map((id) =>
+        apiFetch(`/api/social/chats/${chatId}/messages/${id}?scope=${scope}`, { method: 'DELETE' }).catch(() => {})
+      )
+    );
+    if (scope === 'me') {
+      const idSet = new Set(messageIds);
+      setChats((prev) =>
+        prev.map((c) => {
+          if (c.id !== chatId) return c;
+          const nextMsgs = c.messages.filter((m) => !idSet.has(m.id));
+          return {
+            ...c,
+            messages: nextMsgs,
+            lastMessage: c.lastMessage && idSet.has(c.lastMessage.id) ? nextMsgs[nextMsgs.length - 1] : c.lastMessage,
+          };
+        })
+      );
+    }
+  }, []);
+
+  const forwardMessages = useCallback(async (sourceChatId: string, messageIds: string[], targetChatIds: string[]) => {
+    const res = await apiFetch<{ forwardedCount: number }>('/api/social/messages/forward', {
+      method: 'POST',
+      body: JSON.stringify({ sourceChatId, messageIds, targetChatIds }),
+    });
+    return res?.forwardedCount || 0;
   }, []);
 
   const markAsRead = useCallback(async (chatId: string) => {
@@ -726,8 +977,101 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       method: 'PATCH',
       body: JSON.stringify({ muted }),
     });
-    setChats((prev) => prev.map((c) => (c.id === chatId ? { ...c, isMuted: muted } : c)));
+    setChats((prev) => prev.map((c) => (c.id === chatId ? { ...c, isMuted: muted, mutedUntil: muted ? c.mutedUntil : undefined } : c)));
   }, []);
+
+  const updateChatSettings = useCallback(
+    async (
+      chatId: string,
+      updates: {
+        pinned?: boolean;
+        muted?: boolean;
+        mutedUntil?: string | null;
+        muteSound?: boolean;
+        wallpaper?: string | null;
+        autoDeleteSec?: number;
+      }
+    ) => {
+      const res = await apiFetch<{ success: boolean; chat?: Chat }>(`/api/social/chats/${chatId}/settings`, {
+        method: 'PATCH',
+        body: JSON.stringify(updates),
+      });
+      setChats((prev) => {
+        const next = prev.map((c) => {
+          if (c.id !== chatId) return c;
+          if (res.chat) return { ...c, ...res.chat, messages: c.messages };
+          return {
+            ...c,
+            ...(updates.pinned !== undefined ? { isPinned: updates.pinned } : {}),
+            ...(updates.muted !== undefined ? { isMuted: updates.muted } : {}),
+            ...(updates.mutedUntil !== undefined ? { mutedUntil: updates.mutedUntil || undefined } : {}),
+            ...(updates.muteSound !== undefined ? { muteSound: updates.muteSound } : {}),
+            ...(updates.wallpaper !== undefined ? { wallpaper: updates.wallpaper || undefined } : {}),
+            ...(updates.autoDeleteSec !== undefined ? { autoDeleteSec: updates.autoDeleteSec } : {}),
+          };
+        });
+        return [...next].sort((a, b) => Number(!!b.isPinned) - Number(!!a.isPinned));
+      });
+    },
+    []
+  );
+
+  const clearChatHistory = useCallback(async (chatId: string, scope: 'me' | 'everyone') => {
+    await apiFetch(`/api/social/chats/${chatId}/clear`, {
+      method: 'POST',
+      body: JSON.stringify({ scope }),
+    });
+    setChats((prev) =>
+      prev.map((c) =>
+        c.id !== chatId ? c : { ...c, messages: [], lastMessage: undefined, unreadCount: 0 }
+      )
+    );
+  }, []);
+
+  const deleteChat = useCallback(async (chatId: string) => {
+    await apiFetch(`/api/social/chats/${chatId}`, { method: 'DELETE' });
+    setChats((prev) => prev.filter((c) => c.id !== chatId));
+    setActiveChatId((cur) => (cur === chatId ? null : cur));
+  }, []);
+
+  const getDisplayName = useCallback(
+    (u?: SocialUser | null): string => {
+      if (!u) return 'User';
+      return contactNicknames[u.id]?.trim() || u.displayName || u.username || 'User';
+    },
+    [contactNicknames]
+  );
+
+  const setContactNickname = useCallback(async (targetUserId: string, nickname: string) => {
+    const res = await apiFetch<{ success: boolean; nicknames: Record<string, string> }>(
+      `/api/social/contacts/${encodeURIComponent(targetUserId)}/nickname`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ nickname }),
+      }
+    );
+    setContactNicknames(res.nicknames || {});
+  }, []);
+
+  const reportUser = useCallback(async (targetUserId: string | null, chatId: string | null, reason: string) => {
+    await apiFetch('/api/social/reports', {
+      method: 'POST',
+      body: JSON.stringify({ targetUserId, chatId, reason }),
+    });
+  }, []);
+
+  const shareContactToChat = useCallback(
+    async (targetChatId: string, targetUser: SocialUser) => {
+      const label = contactNicknames[targetUser.id]?.trim() || targetUser.displayName || 'User';
+      const lines = [
+        `👤 Contact: ${label}`,
+        targetUser.username ? `@${targetUser.username}` : '',
+        targetUser.phoneNumber ? `📱 ${targetUser.phoneNumber}` : '',
+      ].filter(Boolean);
+      await sendMessage(targetChatId, lines.join('\n'));
+    },
+    [contactNicknames, sendMessage]
+  );
 
   const sendTyping = useCallback((chatId: string) => {
     const s = getSocket();
@@ -858,30 +1202,64 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     return res.avatarUrl;
   }, []);
 
+  const dismissRoomInvite = useCallback(() => setRoomInvite(null), []);
+
+  const refreshLiveRooms = useCallback(() => {
+    const s = getSocket();
+    if (s.connected) s.emit('get_live_rooms');
+  }, []);
+
   const startRoom = useCallback(
-    (track: SharedTrack) => {
+    (track: SharedTrack, opts?: { name?: string; chatId?: string; inviteUserIds?: string[] }) => {
       if (!me) return;
+      const roomId = `room_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       const room: ListeningRoom = {
-        id: `room_${Date.now()}`,
-        name: `${me.displayName}'s Room`,
+        id: roomId,
+        name: opts?.name?.trim() || `${me.displayName}'s Room`,
         hostId: me.id,
-        track,
+        chatId: opts?.chatId,
+        track: track?.title ? track : undefined,
+        queue: [],
         status: 'playing',
         position: 0,
+        updatedAt: new Date().toISOString(),
         members: [me],
         createdAt: new Date().toISOString(),
       };
       setActiveRoom(room);
-      getSocket().emit('create_room', { room });
+      setRoomMinimized(false);
+      setRoomMessages([]);
+      setRoomReactions([]);
+      const socket = getSocket();
+      socket.emit('create_room', { room });
+      if ((opts?.inviteUserIds && opts.inviteUserIds.length > 0) || opts?.chatId) {
+        window.setTimeout(() => {
+          socket.emit('room_invite', {
+            roomId,
+            toUserIds: opts?.inviteUserIds,
+            chatId: opts?.chatId,
+          });
+        }, 120);
+      }
     },
     [me]
   );
 
   const joinRoom = useCallback(
-    (room: ListeningRoom) => {
+    (roomOrId: ListeningRoom | string) => {
       if (!me) return;
-      setActiveRoom({ ...room, members: [...room.members.filter((m) => m.id !== me.id), me] });
-      getSocket().emit('join_room', { roomId: room.id, user: me });
+      setRoomInvite(null);
+      setRoomMinimized(false);
+      setRoomReactions([]);
+      if (typeof roomOrId === 'string') {
+        setRoomMessages([]);
+        getSocket().emit('join_room', { roomId: roomOrId, user: me });
+      } else {
+        const existingMembers = Array.isArray(roomOrId.members) ? roomOrId.members.filter(Boolean) : [];
+        setActiveRoom({ ...roomOrId, members: [...existingMembers.filter((m) => m.id !== me.id), me] });
+        setRoomMessages([]);
+        getSocket().emit('join_room', { roomId: roomOrId.id, user: me });
+      }
     },
     [me]
   );
@@ -891,6 +1269,67 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       getSocket().emit('leave_room', { roomId: activeRoom.id });
     }
     setActiveRoom(null);
+    setRoomMinimized(false);
+    setRoomMessages([]);
+    setRoomReactions([]);
+  }, [activeRoom]);
+
+  const endRoom = useCallback(() => {
+    if (activeRoom) {
+      getSocket().emit('end_room', { roomId: activeRoom.id });
+    }
+    setActiveRoom(null);
+    setRoomMinimized(false);
+    setRoomMessages([]);
+    setRoomReactions([]);
+  }, [activeRoom]);
+
+  const syncRoomPlayback = useCallback((status: 'playing' | 'paused', position: number) => {
+    if (!activeRoom) return;
+    setActiveRoom((prev) => (prev ? { ...prev, status, position, updatedAt: new Date().toISOString() } : prev));
+    getSocket().emit('room_play_pause', { roomId: activeRoom.id, status, position });
+  }, [activeRoom]);
+
+  const seekRoom = useCallback((position: number) => {
+    if (!activeRoom) return;
+    setActiveRoom((prev) => (prev ? { ...prev, position, updatedAt: new Date().toISOString() } : prev));
+    getSocket().emit('room_seek', { roomId: activeRoom.id, position });
+  }, [activeRoom]);
+
+  const changeRoomTrack = useCallback((track: SharedTrack) => {
+    if (!activeRoom) return;
+    setActiveRoom((prev) => (prev ? { ...prev, track, position: 0, status: 'playing', updatedAt: new Date().toISOString() } : prev));
+    getSocket().emit('room_change_track', { roomId: activeRoom.id, track, position: 0, status: 'playing' });
+  }, [activeRoom]);
+
+  const addTrackToRoomQueue = useCallback((track: SharedTrack) => {
+    if (!activeRoom) return;
+    getSocket().emit('room_queue_add', { roomId: activeRoom.id, track });
+  }, [activeRoom]);
+
+  const removeTrackFromRoomQueue = useCallback((trackId: string) => {
+    if (!activeRoom) return;
+    getSocket().emit('room_queue_remove', { roomId: activeRoom.id, trackId });
+  }, [activeRoom]);
+
+  const nextRoomTrack = useCallback(() => {
+    if (!activeRoom) return;
+    getSocket().emit('room_queue_next', { roomId: activeRoom.id });
+  }, [activeRoom]);
+
+  const inviteToRoom = useCallback((toUserIds: string[], chatId?: string) => {
+    if (!activeRoom) return;
+    getSocket().emit('room_invite', { roomId: activeRoom.id, toUserIds, chatId });
+  }, [activeRoom]);
+
+  const sendRoomReaction = useCallback((emoji: string) => {
+    if (!activeRoom) return;
+    getSocket().emit('room_react', { roomId: activeRoom.id, emoji });
+  }, [activeRoom]);
+
+  const sendRoomChat = useCallback((text: string) => {
+    if (!activeRoom || !text.trim()) return;
+    getSocket().emit('room_chat', { roomId: activeRoom.id, text: text.trim() });
   }, [activeRoom]);
 
   return (
@@ -909,6 +1348,13 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         activeChatId,
         setActiveChatId,
         activeRoom,
+        roomMinimized,
+        setRoomMinimized,
+        roomInvite,
+        dismissRoomInvite,
+        roomMessages,
+        roomReactions,
+        liveRooms,
         typingUsers,
         totalUnread,
         notificationsEnabled,
@@ -928,9 +1374,19 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         searchChatMessages,
         addReaction,
         deleteMessage,
+        deleteMessagesBulk,
+        forwardMessages,
         markAsRead,
         togglePinChat,
         toggleMuteChat,
+        updateChatSettings,
+        clearChatHistory,
+        deleteChat,
+        contactNicknames,
+        getDisplayName,
+        setContactNickname,
+        reportUser,
+        shareContactToChat,
         sendTyping,
         sendStopTyping,
         searchUsers,
@@ -951,6 +1407,17 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         startRoom,
         joinRoom,
         leaveRoom,
+        endRoom,
+        syncRoomPlayback,
+        seekRoom,
+        changeRoomTrack,
+        addTrackToRoomQueue,
+        removeTrackFromRoomQueue,
+        nextRoomTrack,
+        inviteToRoom,
+        sendRoomReaction,
+        sendRoomChat,
+        refreshLiveRooms,
         openChatRequested,
         clearOpenChatRequested,
         requestOpenChat,

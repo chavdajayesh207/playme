@@ -46,10 +46,12 @@ export async function initDB(): Promise<IDBDatabase> {
 export async function saveUserTrack(
   track: Track,
   audioFile: Blob | null,
-  coverFile: Blob | null = null
+  coverFile: Blob | null = null,
+  userId?: string
 ): Promise<void> {
   await playmeDb.tracks.put({
     id: track.id,
+    userId: userId || 'local_user',
     title: track.title,
     artist: track.artist,
     album: track.album || '',
@@ -70,9 +72,16 @@ export async function deleteUserTrack(trackId: string): Promise<void> {
   await playmeDb.tracks.delete(trackId);
 }
 
-export async function getUserTracks(): Promise<any[]> {
+export async function getUserTracks(userId?: string, includeLegacy = false): Promise<any[]> {
   const allTracks = await playmeDb.tracks.toArray();
-  return allTracks.map((t: any) => ({
+  const filtered = userId
+    ? allTracks.filter((t: any) => {
+        if (t.userId === userId) return true;
+        if (includeLegacy && (!t.userId || t.userId === 'local_user')) return true;
+        return false;
+      })
+    : allTracks;
+  return filtered.map((t: any) => ({
     id: t.id,
     title: t.title,
     artist: t.artist,

@@ -3,8 +3,10 @@ import { motion, AnimatePresence } from 'motion/react';
 import {
   Check,
   CheckCheck,
+  CheckCircle2,
   Download,
   FileText,
+  Forward,
   Mic,
   Pause,
   Play,
@@ -15,7 +17,7 @@ import type { Message, SocialUser, SharedTrack } from './SocialTypes';
 import { MusicMessageCard, PlaylistMessageCard, MusicLinkMessageCard } from './MusicMessageCard';
 import { withAuthToken } from './SocialContext';
 
-const REACTIONS = ['❤️', '🔥', '😍', '👏', '😂', '😢'];
+const REACTIONS = ['❤️', '👍', '👎', '🔥', '😍', '👏', '😂'];
 
 interface MessageBubbleProps {
   message: Message;
@@ -23,8 +25,16 @@ interface MessageBubbleProps {
   sender?: SocialUser;
   showAvatar: boolean;
   showName: boolean;
+  showMeta?: boolean;
+  isSelectionMode?: boolean;
+  isSelected?: boolean;
+  showReactionPicker?: boolean;
+  onEnterSelect?: (messageId: string) => void;
+  onToggleSelect?: (messageId: string) => void;
   onReact: (messageId: string, emoji: string) => void;
   onReply?: (message: Message) => void;
+  onForward?: (message: Message) => void;
+  onRequestDelete?: (message: Message) => void;
   onDelete?: (messageId: string) => void;
   onListenTogether?: (track: SharedTrack) => void;
   onOpenImage?: (url: string, name: string) => void;
@@ -148,14 +158,102 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
   sender,
   showAvatar,
   showName,
+  showMeta = true,
+  isSelectionMode = false,
+  isSelected = false,
+  showReactionPicker = false,
+  onEnterSelect,
+  onToggleSelect,
   onReact,
   onReply,
+  onForward,
+  onRequestDelete,
   onDelete,
   onListenTogether,
   onOpenImage,
 }) => {
   const [showActions, setShowActions] = useState(false);
+  const [heartPop, setHeartPop] = useState(false);
   const [avatarFailed, setAvatarFailed] = useState(false);
+  const longPressTimerRef = useRef<number | null>(null);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const longPressTriggeredRef = useRef(false);
+
+  const clearLongPress = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    touchStartRef.current = null;
+  };
+
+  const handleTouchStart = (e: React.TouchEvent) => {
+    if (message.type === 'system' || !onEnterSelect) return;
+    longPressTriggeredRef.current = false;
+    const t = e.touches[0];
+    touchStartRef.current = { x: t.clientX, y: t.clientY };
+    longPressTimerRef.current = window.setTimeout(() => {
+      longPressTriggeredRef.current = true;
+      longPressTimerRef.current = null;
+      if (isSelectionMode && onToggleSelect) {
+        onToggleSelect(message.id);
+      } else {
+        onEnterSelect(message.id);
+      }
+      if (typeof navigator !== 'undefined' && navigator.vibrate) {
+        try { navigator.vibrate(14); } catch { /* ignore */ }
+      }
+    }, 400);
+  };
+
+  const handleTouchMove = (e: React.TouchEvent) => {
+    if (!touchStartRef.current || longPressTimerRef.current === null) return;
+    const t = e.touches[0];
+    const dx = Math.abs(t.clientX - touchStartRef.current.x);
+    const dy = Math.abs(t.clientY - touchStartRef.current.y);
+    if (dx > 10 || dy > 10) {
+      clearLongPress();
+    }
+  };
+
+  const handleContextMenu = (e: React.MouseEvent) => {
+    if (message.type === 'system' || !onEnterSelect) return;
+    e.preventDefault();
+    if (isSelectionMode && onToggleSelect) {
+      onToggleSelect(message.id);
+    } else {
+      onEnterSelect(message.id);
+    }
+  };
+
+  const handleRowClick = (e: React.MouseEvent) => {
+    if (longPressTriggeredRef.current) {
+      longPressTriggeredRef.current = false;
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    if (isSelectionMode && onToggleSelect) {
+      e.preventDefault();
+      e.stopPropagation();
+      onToggleSelect(message.id);
+    }
+  };
+
+  const handleDoubleClickReact = () => {
+    if (message.deleted || isSelectionMode) return;
+    onReact(message.id, '❤️');
+    setHeartPop(true);
+    setTimeout(() => setHeartPop(false), 650);
+  };
+
+  const handleTriggerDelete = () => {
+    if (onRequestDelete) {
+      onRequestDelete(message);
+    } else if (onDelete) {
+      onDelete(message.id);
+    }
+  };
 
   if (message.type === 'system') {
     return (
@@ -179,7 +277,14 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
     }
 
     if (message.type === 'music' && message.track) {
-      return <MusicMessageCard track={message.track} isMine={isMine} onListenTogether={onListenTogether} />;
+      return (
+        <MusicMessageCard
+          track={message.track}
+          isMine={isMine}
+          onListenTogether={onListenTogether}
+          onForward={onForward && !isSelectionMode ? () => onForward(message) : undefined}
+        />
+      );
     }
 
     if (message.type === 'playlist' && message.playlist) {
@@ -298,112 +403,252 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
   };
 
   return (
-    <div className={`flex gap-2 group mb-1.5 ${isMine ? 'flex-row-reverse' : 'flex-row'}`}>
-      {/* Avatar */}
-      <div className="w-7 h-7 shrink-0 self-end">
-        {showAvatar && !isMine && (
+    <div
+      onClick={handleRowClick}
+      onContextMenu={handleContextMenu}
+      onTouchStart={handleTouchStart}
+      onTouchMove={handleTouchMove}
+      onTouchEnd={clearLongPress}
+      onTouchCancel={clearLongPress}
+      className={`flex items-stretch gap-2 px-0.5 py-0.5 rounded-2xl transition-colors select-none sm:select-text ${
+        isSelectionMode ? 'cursor-pointer' : ''
+      } ${
+        isSelected ? 'bg-purple-500/18 ring-1 ring-purple-400/30' : isSelectionMode ? 'hover:bg-white/[0.04]' : ''
+      } ${showMeta ? 'mb-2.5' : 'mb-0.5'}`}
+    >
+      {/* Telegram-style round checkmark when in selection mode */}
+      {isSelectionMode && (
+        <div className="flex items-center justify-center shrink-0 w-7 pr-0.5">
           <div
-            className={`w-7 h-7 rounded-full bg-gradient-to-br ${
-              sender?.avatarColor || 'from-pink-500 to-purple-600'
-            } flex items-center justify-center text-white text-[11px] font-bold overflow-hidden`}
+            className={`w-5 h-5 rounded-full flex items-center justify-center border transition-all duration-150 ${
+              isSelected
+                ? 'bg-emerald-500 border-emerald-400 text-white shadow-[0_0_10px_rgba(16,185,129,0.45)] scale-105'
+                : 'border-white/35 bg-black/30'
+            }`}
           >
-            {sender?.avatarUrl && !avatarFailed ? (
-              <img src={sender.avatarUrl} alt="" onError={() => setAvatarFailed(true)} className="w-full h-full rounded-full object-cover" />
-            ) : (
-              avatarChar
-            )}
+            {isSelected && <Check size={12} strokeWidth={3} />}
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
-      {/* Content */}
-      <div className={`flex flex-col max-w-[82%] sm:max-w-[72%] ${isMine ? 'items-end' : 'items-start'}`}>
-        {showName && !isMine && (
-          <span className="text-[11px] text-pink-300/75 font-medium mb-1 ml-1">{sender?.displayName}</span>
-        )}
-
-        {/* Reply Preview */}
-        {message.replyPreview && !message.deleted && (
-          <div className="mb-1 px-2.5 py-1 rounded-xl bg-white/[0.04] border-l-2 border-pink-500 text-[11px] text-white/50 max-w-full truncate">
-            {message.replyPreview.text || `[${message.replyPreview.type}]`}
-          </div>
-        )}
-
-        <div
-          className="relative"
-          onMouseEnter={() => setShowActions(true)}
-          onMouseLeave={() => setShowActions(false)}
-        >
-          {/* Floating hover actions + reaction picker */}
-          <AnimatePresence>
-            {showActions && !message.deleted && (
-              <motion.div
-                initial={{ opacity: 0, scale: 0.9, y: 4 }}
-                animate={{ opacity: 1, scale: 1, y: 0 }}
-                exit={{ opacity: 0, scale: 0.9, y: 4 }}
-                className={`absolute ${isMine ? 'right-0' : 'left-0'} -top-10 z-20 flex items-center gap-1 bg-[#161b2a] border border-white/15 rounded-2xl px-2 py-1 shadow-2xl`}
+      <div className={`flex flex-1 min-w-0 gap-2 group ${isMine ? 'justify-end' : 'justify-start'}`}>
+        {/* Left Avatar (received messages only — zero dead right spacer on sent messages!) */}
+        {!isMine && (
+          <div className="w-7 h-7 shrink-0 self-end">
+            {showAvatar && (
+              <div
+                className={`w-7 h-7 rounded-full bg-gradient-to-br ${
+                  sender?.avatarColor || 'from-pink-500 to-purple-600'
+                } flex items-center justify-center text-white text-[11px] font-bold overflow-hidden`}
               >
-                {REACTIONS.map((emoji) => (
-                  <button
-                    key={emoji}
-                    onClick={() => onReact(message.id, emoji)}
-                    className="text-base hover:scale-125 transition-transform px-0.5"
-                  >
-                    {emoji}
-                  </button>
-                ))}
-                {onReply && (
-                  <button
-                    onClick={() => onReply(message)}
-                    className="p-1 ml-0.5 rounded-lg text-white/50 hover:text-white hover:bg-white/10 transition-colors"
-                    title="Reply"
-                  >
-                    <Reply size={13} />
-                  </button>
+                {sender?.avatarUrl && !avatarFailed ? (
+                  <img src={sender.avatarUrl} alt="" onError={() => setAvatarFailed(true)} className="w-full h-full rounded-full object-cover" />
+                ) : (
+                  avatarChar
                 )}
-                {isMine && onDelete && (
-                  <button
-                    onClick={() => onDelete(message.id)}
-                    className="p-1 rounded-lg text-white/50 hover:text-red-400 hover:bg-red-500/10 transition-colors"
-                    title="Delete"
-                  >
-                    <Trash2 size={13} />
-                  </button>
-                )}
-              </motion.div>
+              </div>
             )}
-          </AnimatePresence>
+          </div>
+        )}
 
-          {renderContent()}
+        {/* Content */}
+        <div className={`flex flex-col max-w-[86%] sm:max-w-[74%] ${isMine ? 'items-end' : 'items-start'}`}>
+          {showName && !isMine && (
+            <span className="text-[11px] text-pink-300/75 font-medium mb-1 ml-1">{sender?.displayName}</span>
+          )}
 
-          {/* Reactions */}
+          {/* Forwarded badge */}
+          {message.forwarded && !message.deleted && (
+            <div className="mb-0.5 px-1.5 flex items-center gap-1 text-[10px] font-medium text-[#00f2ff]/80">
+              <Forward size={10} />
+              <span>Forwarded</span>
+            </div>
+          )}
+
+          {/* Reply Preview */}
+          {message.replyPreview && !message.deleted && (
+            <div className="mb-1 px-2.5 py-1 rounded-xl bg-white/[0.04] border-l-2 border-pink-500 text-[11px] text-white/50 max-w-full truncate">
+              {message.replyPreview.text || `[${message.replyPreview.type}]`}
+            </div>
+          )}
+
+          <div
+            className="relative"
+            onMouseEnter={() => { if (!isSelectionMode) setShowActions(true); }}
+            onMouseLeave={() => setShowActions(false)}
+          >
+            {/* Floating Telegram-style Emoji Reaction pill when 1 message is selected */}
+            <AnimatePresence>
+              {showReactionPicker && !message.deleted && (
+                <motion.div
+                  initial={{ opacity: 0, y: 8, scale: 0.92 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: 6, scale: 0.92 }}
+                  transition={{ duration: 0.16, ease: 'easeOut' }}
+                  onClick={(e) => e.stopPropagation()}
+                  className={`absolute bottom-full mb-2 z-40 flex items-center gap-1 bg-[#141122]/96 backdrop-blur-xl border border-white/15 rounded-full px-2 py-1.5 shadow-[0_12px_34px_rgba(0,0,0,0.75)] ${
+                    isMine ? 'right-0' : 'left-0'
+                  }`}
+                >
+                  {REACTIONS.map((emoji) => (
+                    <button
+                      key={emoji}
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onReact(message.id, emoji);
+                      }}
+                      className="w-8 h-8 rounded-full hover:bg-white/12 flex items-center justify-center text-[19px] hover:scale-125 active:scale-95 transition-transform cursor-pointer"
+                      title={`React ${emoji}`}
+                    >
+                      {emoji}
+                    </button>
+                  ))}
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            <div
+              className={`relative min-w-0 ${isSelectionMode ? 'pointer-events-none' : ''}`}
+              onDoubleClick={handleDoubleClickReact}
+            >
+              {renderContent()}
+              {/* Instagram-style double-tap floating heart burst */}
+              <AnimatePresence>
+                {heartPop && (
+                  <motion.div
+                    initial={{ opacity: 0, scale: 0.4, y: 4 }}
+                    animate={{ opacity: 1, scale: 1.3, y: -10 }}
+                    exit={{ opacity: 0, scale: 1.6, y: -26 }}
+                    transition={{ duration: 0.55, ease: 'easeOut' }}
+                    className="pointer-events-none absolute inset-0 flex items-center justify-center z-30"
+                  >
+                    <span className="text-4xl drop-shadow-[0_6px_18px_rgba(236,72,153,0.75)]">❤️</span>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
+
+            {/* Instant 1-click reaction & action bar positioned OUTSIDE the bubble (desktop hover) */}
+            {!message.deleted && !isSelectionMode && (
+              <div
+                className={`hidden sm:flex items-center absolute top-1/2 -translate-y-1/2 z-30 transition-all duration-150 ${
+                  isMine ? 'right-full pr-2' : 'left-full pl-2'
+                } ${
+                  showActions
+                    ? 'opacity-100 scale-100 pointer-events-auto'
+                    : 'opacity-0 scale-95 pointer-events-none'
+                }`}
+              >
+                <div className="flex items-center gap-0.5 bg-[#121420]/95 backdrop-blur-xl border border-white/12 rounded-full px-1.5 py-1 shadow-[0_8px_24px_rgba(0,0,0,0.65)]">
+                  {REACTIONS.map((emoji) => (
+                    <button
+                      key={emoji}
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onReact(message.id, emoji);
+                      }}
+                      className="w-6 h-6 rounded-full hover:bg-white/12 flex items-center justify-center text-sm hover:scale-125 active:scale-95 transition-transform cursor-pointer"
+                      title={`React ${emoji}`}
+                    >
+                      {emoji}
+                    </button>
+                  ))}
+                  {(onReply || onForward || onEnterSelect || onRequestDelete || (isMine && onDelete)) && (
+                    <span className="w-px h-4 bg-white/12 mx-0.5" />
+                  )}
+                  {onReply && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onReply(message);
+                      }}
+                      className="w-6 h-6 rounded-full text-white/55 hover:text-white hover:bg-white/12 flex items-center justify-center transition-colors cursor-pointer"
+                      title="Reply"
+                    >
+                      <Reply size={13} />
+                    </button>
+                  )}
+                  {onForward && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onForward(message);
+                      }}
+                      className="w-6 h-6 rounded-full text-white/55 hover:text-[#00f2ff] hover:bg-[#00f2ff]/15 flex items-center justify-center transition-colors cursor-pointer"
+                      title="Forward"
+                    >
+                      <Forward size={13} />
+                    </button>
+                  )}
+                  {onEnterSelect && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onEnterSelect(message.id);
+                      }}
+                      className="w-6 h-6 rounded-full text-white/55 hover:text-emerald-400 hover:bg-emerald-500/15 flex items-center justify-center transition-colors cursor-pointer"
+                      title="Select messages"
+                    >
+                      <CheckCircle2 size={13} />
+                    </button>
+                  )}
+                  {(onRequestDelete || (isMine && onDelete)) && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleTriggerDelete();
+                      }}
+                      className="w-6 h-6 rounded-full text-white/55 hover:text-red-400 hover:bg-red-500/15 flex items-center justify-center transition-colors cursor-pointer"
+                      title="Delete"
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Reactions (aligned cleanly below bubble) */}
           {message.reactions && message.reactions.length > 0 && (
-            <div className={`flex flex-wrap gap-1 mt-1 ${isMine ? 'justify-end' : 'justify-start'}`}>
+            <div className={`flex flex-wrap gap-1 mt-1 relative z-10 px-1 ${isMine ? 'justify-end' : 'justify-start'}`}>
               {message.reactions.map((r) => (
                 <button
                   key={r.emoji}
-                  onClick={() => onReact(message.id, r.emoji)}
-                  className="flex items-center gap-0.5 bg-white/10 hover:bg-pink-500/20 border border-white/10 rounded-full px-2 py-0.5 text-[11px] transition-colors"
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onReact(message.id, r.emoji);
+                  }}
+                  className="flex items-center gap-1 bg-[#141724]/95 hover:bg-pink-500/25 border border-white/15 hover:border-pink-400/40 rounded-full px-2 py-0.5 text-[11px] shadow-md transition-colors cursor-pointer"
                 >
                   <span>{r.emoji}</span>
-                  <span className="text-white/70">{r.userIds.length}</span>
+                  <span className="text-white/80 font-semibold">{r.userIds.length}</span>
                 </button>
               ))}
             </div>
           )}
-        </div>
 
-        {/* Timestamp + Delivery / Read Receipt */}
-        <div className={`flex items-center gap-1 mt-0.5 px-1 ${isMine ? 'flex-row-reverse' : 'flex-row'}`}>
-          <span className="text-[10px] text-white/30">{formatTime(message.createdAt)}</span>
-          {isMine && !message.deleted && (
-            message.status === 'read' ? (
-              <span title="Read"><CheckCheck size={13} className="text-pink-400" /></span>
-            ) : message.status === 'delivered' ? (
-              <span title="Delivered"><CheckCheck size={13} className="text-white/40" /></span>
-            ) : (
-              <span title="Sent"><Check size={12} className="text-white/35" /></span>
-            )
+          {/* Timestamp + Delivery / Read Receipt (shown at end of group or after gap) */}
+          {showMeta && (
+            <div className={`flex items-center gap-1 mt-0.5 px-1 ${isMine ? 'flex-row-reverse' : 'flex-row'}`}>
+              <span className="text-[10px] text-white/30">{formatTime(message.createdAt)}</span>
+              {isMine && !message.deleted && (
+                message.status === 'read' ? (
+                  <span title="Read"><CheckCheck size={13} className="text-pink-400" /></span>
+                ) : message.status === 'delivered' ? (
+                  <span title="Delivered"><CheckCheck size={13} className="text-white/40" /></span>
+                ) : (
+                  <span title="Sent"><Check size={12} className="text-white/35" /></span>
+                )
+              )}
+            </div>
           )}
         </div>
       </div>

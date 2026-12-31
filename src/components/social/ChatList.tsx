@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { Bell, BellOff, Check, Loader2, Plus, Search, Users, Volume2, VolumeX, X } from 'lucide-react';
+import { Bell, BellOff, Check, Headphones, Loader2, Plus, Search, Users, Volume2, VolumeX, X } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import type { Chat, SocialUser } from './SocialTypes';
 import { ChatItem } from './ChatItem';
+import { StoriesRail } from './StoriesRail';
 import { useSocial } from './SocialContext';
 
 interface ChatListProps {
@@ -199,12 +200,18 @@ const NewChatModal: React.FC<{
 };
 
 export const ChatList: React.FC<ChatListProps> = ({ chats, activeId, me, onSelect }) => {
-  const { typingUsers, notificationsEnabled, requestNotificationPermission, soundEnabled, setSoundEnabled } = useSocial();
+  const { typingUsers, notificationsEnabled, requestNotificationPermission, soundEnabled, setSoundEnabled, getDisplayName, liveRooms, joinRoom, activeRoom, setRoomMinimized } = useSocial();
   const [query, setQuery] = useState('');
   const [showNewChat, setShowNewChat] = useState(false);
 
+  useEffect(() => {
+    const openNewChat = () => setShowNewChat(true);
+    window.addEventListener('playme-open-new-chat', openNewChat);
+    return () => window.removeEventListener('playme-open-new-chat', openNewChat);
+  }, []);
+
   const filtered = chats.filter((c) => {
-    const name = c.type === 'group' ? c.name : c.members[0]?.displayName;
+    const name = c.type === 'group' ? c.name : getDisplayName(c.members[0]);
     return name?.toLowerCase().includes(query.toLowerCase());
   });
 
@@ -254,7 +261,40 @@ export const ChatList: React.FC<ChatListProps> = ({ chats, activeId, me, onSelec
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto px-2 pb-4 space-y-0.5 custom-scrollbar">
+      {/* PlayMe Stories & Music Notes (directly above conversations list) */}
+      <StoriesRail />
+
+      {/* Active Live Listening Rooms (1-tap join!) */}
+      {liveRooms.length > 0 && (
+        <div className="px-3 pt-2 pb-1 space-y-1.5 shrink-0">
+          {liveRooms.slice(0, 3).map((room) => {
+            const isIn = activeRoom?.id === room.id;
+            return (
+              <button
+                key={room.id}
+                type="button"
+                onClick={() => (isIn ? setRoomMinimized(false) : joinRoom(room))}
+                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-2xl bg-gradient-to-r from-pink-500/18 via-purple-500/15 to-[#00f2ff]/12 border border-pink-500/30 hover:border-pink-400/55 text-left transition-all cursor-pointer"
+              >
+                <div className="w-8 h-8 rounded-full bg-gradient-to-br from-pink-500 to-purple-600 flex items-center justify-center text-white shrink-0">
+                  <Headphones size={14} className="animate-pulse" />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <p className="text-white text-[12px] font-bold truncate leading-tight">{room.name}</p>
+                  <p className="text-pink-200/80 text-[10px] truncate leading-tight">
+                    {room.track?.title ? `🎵 ${room.track.title}` : 'Live room'} · {Array.isArray(room.members) ? room.members.length : 1} listening
+                  </p>
+                </div>
+                <span className="px-2.5 py-1 rounded-full bg-pink-500 text-white text-[10px] font-bold shrink-0">
+                  {isIn ? 'Open' : 'Join'}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      <div className="flex-1 overflow-y-auto px-2 pb-4 pt-2 space-y-0.5 custom-scrollbar">
         {filtered.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-12 px-4 text-center">
             <div className="w-12 h-12 rounded-2xl bg-pink-500/10 border border-pink-500/20 flex items-center justify-center mb-3">
@@ -279,6 +319,7 @@ export const ChatList: React.FC<ChatListProps> = ({ chats, activeId, me, onSelec
                 isActive={chat.id === activeId}
                 me={me}
                 typingText={typingText}
+                displayNameOverride={chat.type === 'dm' ? getDisplayName(chat.members[0]) : undefined}
                 onClick={() => onSelect(chat.id)}
               />
             );

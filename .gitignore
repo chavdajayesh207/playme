@@ -22,3 +22,7 @@ coverage/
 server_data/
 release/
 electron/server.cjs
+*.keystore
+*.jks
+mobile-apk/.build-apk/
+bugreport-*.zip

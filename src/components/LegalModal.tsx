@@ -21,7 +21,7 @@ export const LegalModal: React.FC<LegalModalProps> = ({ document, onClose }) => 
   const isTerms = document === 'terms';
 
   return (
-    <div className="fixed inset-0 z-[200] flex items-center justify-center p-4 sm:p-6 md:p-12 bg-black/80 backdrop-blur-3xl animate-fade-in">
+    <div className="fixed inset-0 z-[200] flex items-center justify-center p-4 sm:p-6 md:p-12 bg-black/84 backdrop-blur-md animate-fade-in">
       <div className="w-full max-w-4xl h-full max-h-[85vh] bg-[#050505]/90 border border-white/10 rounded-3xl overflow-hidden shadow-[0_0_100px_rgba(0,0,0,0.8)] relative flex flex-col">
         
         {/* Header */}

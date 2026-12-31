@@ -7,6 +7,7 @@ interface ChatItemProps {
   isActive: boolean;
   me: SocialUser | null;
   typingText?: string;
+  displayNameOverride?: string;
   onClick: () => void;
 }
 
@@ -21,9 +22,9 @@ function timeAgo(iso?: string): string {
   return `${Math.floor(hrs / 24)}d`;
 }
 
-export const ChatItem: React.FC<ChatItemProps> = ({ chat, isActive, me, typingText, onClick }) => {
+export const ChatItem: React.FC<ChatItemProps> = ({ chat, isActive, me, typingText, displayNameOverride, onClick }) => {
   const other = chat.type === 'dm' ? chat.members[0] : null;
-  const name = chat.type === 'group' ? chat.name || 'Group Chat' : other?.displayName || 'User';
+  const name = chat.type === 'group' ? chat.name || 'Group Chat' : displayNameOverride || other?.displayName || 'User';
   const avatarColor = other?.avatarColor || 'from-purple-500 to-pink-500';
   const avatarChar = (name || '?')[0].toUpperCase();
   const isOnline = chat.type === 'dm' ? other?.isOnline : chat.members.some((m) => m.isOnline);
@@ -99,7 +100,9 @@ export const ChatItem: React.FC<ChatItemProps> = ({ chat, isActive, me, typingTe
               {name}
             </span>
             {chat.isPinned && <Pin size={10} className="text-pink-400 shrink-0" />}
-            {chat.isMuted && <BellOff size={10} className="text-white/30 shrink-0" />}
+            {(chat.isMuted || (chat.mutedUntil && new Date(chat.mutedUntil).getTime() > Date.now())) && (
+              <BellOff size={10} className="text-white/30 shrink-0" />
+            )}
           </div>
           <div className="flex items-center gap-1.5 shrink-0 ml-1">
             {lastMsg && <span className="text-[10px] text-white/30">{timeAgo(lastMsg.createdAt)}</span>}
