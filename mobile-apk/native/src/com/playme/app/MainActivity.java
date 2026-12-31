@@ -46,8 +46,8 @@ import java.util.List;
 
 public class MainActivity extends Activity {
     private static final String PREFS_NAME = "playme_apk_prefs";
-    private static final String KEY_SERVER_URL = "server_url_v2";
-    private static final String DEFAULT_URL = "http://192.168.1.114:3001";
+    private static final String KEY_SERVER_URL = "server_url_v3";
+    private static final String DEFAULT_URL = "https://playme-gwl6.onrender.com";
     private boolean hadMainFrameError = false;
     private static final int REQ_FILE_CHOOSER = 1001;
     private static final int REQ_PERMISSIONS = 1002;
@@ -371,7 +371,7 @@ public class MainActivity extends Activity {
         input.setInputType(InputType.TYPE_TEXT_VARIATION_URI);
         input.setText(getServerUrl());
         input.setTextColor(Color.WHITE);
-        input.setHint("http://192.168.1.114:3001");
+        input.setHint("https://playme-gwl6.onrender.com");
         input.setSelection(input.getText().length());
 
         FrameLayout wrap = new FrameLayout(this);

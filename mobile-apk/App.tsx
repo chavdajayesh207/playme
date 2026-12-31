@@ -16,7 +16,7 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
 
 const STORAGE_KEY = 'playme_server_url';
-const DEFAULT_URL = 'https://playme-social.onrender.com';
+const DEFAULT_URL = 'https://playme-gwl6.onrender.com';
 
 function normalizeUrl(raw: string): string {
   const trimmed = raw.trim().replace(/\/+$/, '');
