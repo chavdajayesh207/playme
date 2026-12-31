@@ -30,6 +30,7 @@ import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -45,8 +46,9 @@ import java.util.List;
 
 public class MainActivity extends Activity {
     private static final String PREFS_NAME = "playme_apk_prefs";
-    private static final String KEY_SERVER_URL = "server_url";
-    private static final String DEFAULT_URL = "https://playme-social.onrender.com";
+    private static final String KEY_SERVER_URL = "server_url_v2";
+    private static final String DEFAULT_URL = "http://192.168.1.114:3001";
+    private boolean hadMainFrameError = false;
     private static final int REQ_FILE_CHOOSER = 1001;
     private static final int REQ_PERMISSIONS = 1002;
     private static final int REQ_WEB_MEDIA_PERM = 1003;
@@ -163,9 +165,15 @@ public class MainActivity extends Activity {
             }
 
             @Override
+            public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                super.onPageStarted(view, url, favicon);
+                hadMainFrameError = false;
+            }
+
+            @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
-                if (url != null && !url.startsWith("about:")) {
+                if (!hadMainFrameError && url != null && !url.startsWith("about:")) {
                     errorOverlay.setVisibility(View.GONE);
                     webView.setVisibility(View.VISIBLE);
                 }
@@ -175,6 +183,16 @@ public class MainActivity extends Activity {
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 super.onReceivedError(view, request, error);
                 if (request != null && request.isForMainFrame()) {
+                    hadMainFrameError = true;
+                    showConnectionOverlay();
+                }
+            }
+
+            @Override
+            public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse errorResponse) {
+                super.onReceivedHttpError(view, request, errorResponse);
+                if (request != null && request.isForMainFrame() && errorResponse != null && errorResponse.getStatusCode() >= 400) {
+                    hadMainFrameError = true;
                     showConnectionOverlay();
                 }
             }
@@ -353,7 +371,7 @@ public class MainActivity extends Activity {
         input.setInputType(InputType.TYPE_TEXT_VARIATION_URI);
         input.setText(getServerUrl());
         input.setTextColor(Color.WHITE);
-        input.setHint("https://playme-social.onrender.com");
+        input.setHint("http://192.168.1.114:3001");
         input.setSelection(input.getText().length());
 
         FrameLayout wrap = new FrameLayout(this);
@@ -392,6 +410,7 @@ public class MainActivity extends Activity {
     }
 
     private void loadConfiguredUrl() {
+        hadMainFrameError = false;
         webView.loadUrl(getServerUrl());
     }
 
