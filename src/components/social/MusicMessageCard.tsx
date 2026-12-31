@@ -1,7 +1,13 @@
 import React from 'react';
-import { Music2, Play, Heart, Headphones, ListMusic, ExternalLink, Link2 } from 'lucide-react';
+import { Music2, Play, Heart, Headphones, ListMusic, ExternalLink, Link2, Forward } from 'lucide-react';
 import type { SharedTrack, SharedPlaylist, SharedMusicLink } from './SocialTypes';
 import { useAudioPlayer } from '../AudioPlayerContext';
+import {
+  extractCoreSongTitle,
+  cleanArtistName,
+  isLabelChannel,
+  extractArtistHintFromTitle,
+} from '../../lib/trackDedupe';
 import type { Track } from '../../types';
 
 function formatDuration(secs: number) {
@@ -30,9 +36,10 @@ interface MusicMessageCardProps {
   track: SharedTrack;
   isMine: boolean;
   onListenTogether?: (track: SharedTrack) => void;
+  onForward?: () => void;
 }
 
-export const MusicMessageCard: React.FC<MusicMessageCardProps> = ({ track, isMine, onListenTogether }) => {
+export const MusicMessageCard: React.FC<MusicMessageCardProps> = ({ track, isMine, onListenTogether, onForward }) => {
   const { playTrack, allTracks, toggleFavorite, isFavorite } = useAudioPlayer();
 
   const handlePlay = () => {
@@ -50,74 +57,113 @@ export const MusicMessageCard: React.FC<MusicMessageCardProps> = ({ track, isMin
   };
 
   const liked = isFavorite ? isFavorite(track.id) : false;
+  const displayTitle = extractCoreSongTitle(track.title, track.artist) || track.title;
+  const rawArtist = cleanArtistName(track.artist) || track.artist || '';
+  const displayArtist =
+    isLabelChannel(rawArtist) && extractArtistHintFromTitle(track.title)
+      ? cleanArtistName(extractArtistHintFromTitle(track.title))
+      : rawArtist;
 
   return (
     <div
-      className={`rounded-2xl overflow-hidden border transition-all duration-200 hover:scale-[1.01] group w-[260px] sm:w-[280px] ${
+      className={`rounded-2xl p-2.5 border transition-all duration-200 group w-[min(285px,76vw)] sm:w-[320px] flex items-center gap-3 backdrop-blur-md shadow-lg ${
         isMine
-          ? 'bg-gradient-to-br from-pink-500/15 to-purple-600/15 border-pink-500/30 hover:border-pink-400/50'
-          : 'bg-white/[0.05] border-white/10 hover:border-purple-400/40'
+          ? 'bg-gradient-to-r from-pink-500/18 to-purple-600/18 border-pink-500/35 hover:border-pink-400/55'
+          : 'bg-white/[0.06] border-white/12 hover:border-purple-400/45'
       }`}
     >
-      <div className="relative h-28 bg-gradient-to-br from-pink-900/40 to-purple-900/40 overflow-hidden">
+      {/* Square Cover Artwork */}
+      <button
+        type="button"
+        onClick={handlePlay}
+        className="relative w-14 h-14 rounded-xl overflow-hidden shrink-0 bg-gradient-to-br from-pink-900/50 to-purple-900/50 border border-white/10 cursor-pointer"
+        title={`Play ${displayTitle}`}
+      >
         {track.coverUrl ? (
           <img
             src={track.coverUrl}
-            alt={track.title}
-            className="w-full h-full object-cover opacity-85 group-hover:opacity-100 transition-opacity"
+            alt={displayTitle}
+            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
           />
         ) : (
           <div className="w-full h-full flex items-center justify-center">
-            <Music2 size={40} className="text-white/20" />
+            <Music2 size={22} className="text-white/30" />
           </div>
         )}
-        <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/15 to-transparent" />
-        <div className="absolute top-2 left-2 bg-black/55 backdrop-blur-md rounded-full px-2 py-0.5 flex items-center gap-1 border border-pink-500/30">
-          <Music2 size={10} className="text-pink-400" />
-          <span className="text-[9px] text-pink-300 font-bold uppercase tracking-wider">Song</span>
+        <div className="absolute inset-0 bg-black/35 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity">
+          <Play size={18} fill="white" className="text-white ml-0.5" />
         </div>
-        {track.duration > 0 && (
-          <div className="absolute bottom-2 right-2 bg-black/65 backdrop-blur-sm rounded-md px-1.5 py-0.5">
-            <span className="text-[10px] text-white/85 font-mono">{formatDuration(track.duration)}</span>
-          </div>
-        )}
+      </button>
+
+      {/* Song Info */}
+      <div className="flex-1 min-w-0">
+        <div className="flex items-center gap-1.5 mb-0.5">
+          <span className="text-[9px] font-bold uppercase tracking-wider text-pink-300 flex items-center gap-0.5">
+            <Music2 size={9} /> Song
+          </span>
+          {track.duration > 0 && (
+            <span className="text-[9px] font-mono text-white/40">
+              · {formatDuration(track.duration)}
+            </span>
+          )}
+        </div>
+        <p className="text-white font-semibold text-[13px] leading-tight truncate">
+          {displayTitle}
+        </p>
+        <p className="text-white/55 text-[11px] truncate mt-0.5">
+          {displayArtist || 'Music'}
+        </p>
       </div>
 
-      <div className="p-3">
-        <p className="text-white font-semibold text-[13px] leading-tight truncate">{track.title}</p>
-        <p className="text-white/55 text-[11px] truncate mt-0.5">{track.artist}</p>
+      {/* Compact Actions */}
+      <div className="flex items-center gap-1 shrink-0">
+        <button
+          type="button"
+          onClick={() => toggleFavorite && toggleFavorite(track.id, toPlayableTrack(track))}
+          className={`w-7 h-7 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+            liked
+              ? 'text-pink-400 bg-pink-500/20'
+              : 'text-white/45 hover:text-pink-400 hover:bg-white/10'
+          }`}
+          title={liked ? 'Remove from favorites' : 'Like song'}
+        >
+          <Heart size={13} fill={liked ? 'currentColor' : 'none'} />
+        </button>
 
-        <div className="flex items-center gap-2 mt-3">
+        {onForward && (
           <button
-            onClick={handlePlay}
-            className="flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-xl bg-gradient-to-r from-pink-500 to-purple-600 hover:from-pink-400 hover:to-purple-500 transition-all text-white text-[11px] font-bold shadow-[0_0_16px_rgba(236,72,153,0.28)]"
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onForward();
+            }}
+            className="w-7 h-7 rounded-full flex items-center justify-center text-white/55 hover:text-[#00f2ff] hover:bg-[#00f2ff]/15 transition-colors cursor-pointer"
+            title="Forward song"
+            aria-label="Forward song"
           >
-            <Play size={12} fill="white" />
-            Play
+            <Forward size={13} />
           </button>
-
-          <button
-            onClick={() => toggleFavorite && toggleFavorite(track.id)}
-            className={`p-1.5 rounded-xl transition-colors ${
-              liked
-                ? 'text-pink-400 bg-pink-500/20 border border-pink-500/30'
-                : 'text-white/45 hover:text-pink-400 bg-white/5 hover:bg-pink-500/10 border border-transparent'
-            }`}
-            title="Like"
-          >
-            <Heart size={14} fill={liked ? 'currentColor' : 'none'} />
-          </button>
-        </div>
+        )}
 
         {onListenTogether && (
           <button
+            type="button"
             onClick={() => onListenTogether(track)}
-            className="mt-2 w-full flex items-center justify-center gap-1.5 py-1.5 rounded-xl bg-white/[0.04] hover:bg-pink-500/10 border border-white/10 hover:border-pink-500/30 text-white/65 hover:text-pink-300 text-[11px] font-semibold transition-all"
+            className="w-7 h-7 rounded-full flex items-center justify-center text-white/55 hover:text-purple-300 hover:bg-purple-500/20 transition-colors cursor-pointer"
+            title="Listen Together"
           >
-            <Headphones size={12} />
-            Listen Together
+            <Headphones size={13} />
           </button>
         )}
+
+        <button
+          type="button"
+          onClick={handlePlay}
+          className="w-9 h-9 rounded-full bg-gradient-to-tr from-pink-500 to-purple-600 hover:brightness-110 active:scale-95 text-white flex items-center justify-center shadow-[0_0_16px_rgba(236,72,153,0.35)] transition-all cursor-pointer ml-0.5"
+          title="Play"
+        >
+          <Play size={14} fill="white" className="ml-0.5" />
+        </button>
       </div>
     </div>
   );

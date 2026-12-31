@@ -22,13 +22,16 @@ import {
   CheckCircle2,
   Folder,
   FolderOpen,
-  ArrowLeft
+  ArrowLeft,
+  ListPlus
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { SongActionsMenu } from './SongActionsMenu';
 import { Logo } from './Logo';
 import { ScrollContainer } from './ScrollContainer';
 import { PodcastDirectory } from './PodcastDirectory';
+import { PlaylistSection } from './PlaylistSection';
+import { PlayMeDiscoverHub } from './PlayMeDiscoverHub';
 
 
 interface DiscoverViewProps {
@@ -36,6 +39,8 @@ interface DiscoverViewProps {
   setSearchQuery?: (query: string) => void;
   initialActiveTab?: 'local' | 'cloud';
   onActiveTabChange?: (tab: 'local' | 'cloud') => void;
+  initialCategoryId?: string | null;
+  onCategoryOpened?: () => void;
 }
 
 export const DiscoverView: React.FC<DiscoverViewProps> = ({
@@ -43,12 +48,15 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
   setSearchQuery: externalSetSearchQuery,
   initialActiveTab,
   onActiveTabChange,
+  initialCategoryId,
+  onCategoryOpened,
 }) => {
-  const { playTrack, currentTrack, allTracks, allGenres, addUserTrack } = useAudioPlayer();
+  const { playTrack, currentTrack, allTracks, allGenres, addUserTrack, createPlaylist } = useAudioPlayer();
   const [internalSearchQuery, setInternalSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [internalActiveTab, setInternalActiveTab] = useState<'local' | 'cloud'>('cloud');
   const [openedFolder, setOpenedFolder] = useState<string | null>(null);
+  const [openedPlaylistId, setOpenedPlaylistId] = useState<string | null>(null);
 
   const searchQuery = externalSearchQuery !== undefined ? externalSearchQuery : internalSearchQuery;
   const setSearchQuery = externalSetSearchQuery !== undefined ? externalSetSearchQuery : setInternalSearchQuery;
@@ -58,7 +66,23 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
 
   useEffect(() => {
     setOpenedFolder(null);
+    setOpenedPlaylistId(null);
   }, [selectedCategory, searchQuery, internalActiveTab, initialActiveTab]);
+
+  const handleSaveFolderAsPlaylist = async (e: React.MouseEvent, folderName: string, tracks: Track[]) => {
+    e.stopPropagation();
+    if (tracks.length === 0) return;
+    const newId = await createPlaylist(
+      folderName,
+      `Saved from ${folderName} genre folder (${tracks.length} tracks)`,
+      tracks.map((t) => t.id),
+      tracks
+    );
+    if (newId) {
+      setOpenedFolder(null);
+      setOpenedPlaylistId(newId);
+    }
+  };
 
   // Cloud Search State
   const [cloudTracks, setCloudTracks] = useState<Track[]>([]);
@@ -94,32 +118,11 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
     return groups;
   };
 
-  // Query YouTube Music database dynamically
+  // Auto-switch to PlayMe Music discovery tab when user types in search bar
   useEffect(() => {
-    if (!searchQuery.trim()) {
-      setCloudTracks([]);
-      return;
+    if (searchQuery.trim()) {
+      setActiveTab('cloud');
     }
-
-    // Auto-switch to YouTube Music when user types
-    setActiveTab('cloud');
-    setIsLoadingCloud(true);
-    setCloudError(null);
-
-    const delayDebounceFn = setTimeout(() => {
-      searchYoutubeMusic(searchQuery)
-        .then((results) => {
-          setCloudTracks(results || []);
-          setIsLoadingCloud(false);
-        })
-        .catch((err) => {
-          console.warn('Cloud music search failure:', err);
-          setCloudError(err.message || 'Limit exceeded or YouTube API unavailable. Showing local matches.');
-          setIsLoadingCloud(false);
-        });
-    }, 250);
-
-    return () => clearTimeout(delayDebounceFn);
   }, [searchQuery]);
 
   // Handle saving online track to local collection/IndexedDB
@@ -139,53 +142,54 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
 
   return (
     <div id="discover-feed" className="px-4 md:px-8 py-6 max-w-7xl mx-auto flex flex-col gap-8 pb-24">
-      {/* Header & Search */}
+      {/* Header & Search (hide duplicate inner search bar when top navbar search is active) */}
       <header className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-white/10 pb-6 relative before:absolute before:bottom-0 before:left-0 before:right-0 before:h-[1px] before:bg-gradient-to-r before:from-[#00f2ff]/20 before:via-pink-500/10 before:to-transparent">
         <div>
           <h2 className="font-headline-lg text-3xl md:text-4xl font-bold text-[#e5e2e3] flex items-center gap-2">
-            <span>Explore Discovery</span>
+            <span>PlayMe Discover</span>
             <Compass className="text-[#00f2ff] animate-pulse" size={28} />
           </h2>
           <p className="text-xs text-[#b9cacb] mt-1 font-label-mono uppercase tracking-widest">
-            Search offline play, uploads, & YouTube Music
+            Moods, genres, AI discovery, playlists, & podcasts
           </p>
         </div>
 
-        {/* Search bar */}
-        <div className="relative w-full md:w-80">
-          <input
-            type="text"
-            id="discover-search-input"
-            placeholder="Search artists, tracks, tags..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full pl-10 pr-4 py-2.5 rounded-full bg-[#201f20]/60 backdrop-blur-md border border-white/10 text-xs md:text-sm text-[#e5e2e3] placeholder-[#b9cacb]/40 focus:outline-hidden focus:border-[#00f2ff] transition-all"
-          />
-          <Search className="absolute left-3.5 top-3.5 text-[#b9cacb]/40" size={16} />
-        </div>
+        {externalSearchQuery === undefined && (
+          <div className="relative w-full md:w-80">
+            <input
+              type="text"
+              id="discover-search-input"
+              placeholder="Search artists, tracks, tags..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="w-full pl-10 pr-4 py-2.5 rounded-full bg-[#201f20]/60 backdrop-blur-md border border-white/10 text-xs md:text-sm text-[#e5e2e3] placeholder-[#b9cacb]/40 focus:outline-hidden focus:border-[#00f2ff] transition-all"
+            />
+            <Search className="absolute left-3.5 top-3.5 text-[#b9cacb]/40" size={16} />
+          </div>
+        )}
       </header>
 
       {/* Database Mode Switcher Tabs */}
       <div className="flex border-b border-white/5 pb-2 gap-4">
         <button
           onClick={() => setActiveTab('local')}
-          className={`pb-2 px-1 font-semibold text-xs tracking-wider uppercase transition-all relative ${
+          className={`pb-2 px-1 font-semibold text-xs tracking-wider uppercase transition-all relative cursor-pointer ${
             activeTab === 'local' ? 'text-[#00f2ff]' : 'text-[#b9cacb] hover:text-white'
           }`}
         >
-          Offline Play ({filteredLocalTracks.length})
+          Playlist
           {activeTab === 'local' && (
             <motion.div layoutId="searchTabUnderline" className="absolute bottom-0 left-0 right-0 h-0.5 bg-[#00f2ff]" />
           )}
         </button>
         <button
           onClick={() => setActiveTab('cloud')}
-          className={`pb-2 px-1 font-semibold text-xs tracking-wider uppercase transition-all relative flex items-center gap-1.5 leading-none ${
+          className={`pb-2 px-1 font-semibold text-xs tracking-wider uppercase transition-all relative flex items-center gap-1.5 leading-none cursor-pointer ${
             activeTab === 'cloud' ? 'text-pink-400' : 'text-[#b9cacb] hover:text-white'
           }`}
         >
           <CloudLightning size={12} className="text-pink-500 animate-bounce" />
-          <span>YouTube Music</span>
+          <span>PlayMe Music</span>
           {activeTab === 'cloud' && (
             <motion.div layoutId="searchTabUnderline" className="absolute bottom-0 left-0 right-0 h-0.5 bg-pink-500" />
           )}
@@ -194,33 +198,167 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
 
       {activeTab === 'local' ? (
         <>
-          {/* Categories scroller */}
-          <section id="category-scroller" className="w-full">
-            <ScrollContainer>
-              {categories.map((cat) => (
-                <button
-                  key={cat}
-                  id={`search-cat-${cat}`}
-                  onClick={() => setSelectedCategory(cat)}
-                  className={`px-6 py-2 rounded-full font-semibold text-xs transition-all tracking-wide cursor-pointer shrink-0 ${
-                    selectedCategory === cat
-                      ? 'bg-[#00f2ff] text-[#00363a] shadow-[0_4px_12px_rgba(0,242,255,0.25)]'
-                      : 'bg-white/5 hover:bg-white/10 text-[#b9cacb] hover:text-[#e5e2e3]'
-                  }`}
-                >
-                  {cat}
-                </button>
-              ))}
-            </ScrollContainer>
-          </section>
+          {/* Categories scroller (shown only when user has offline tracks/genres) */}
+          {allTracks.length > 0 && categories.length > 1 && (
+            <section id="category-scroller" className="w-full">
+              <ScrollContainer>
+                {categories.map((cat) => (
+                  <button
+                    key={cat}
+                    id={`search-cat-${cat}`}
+                    onClick={() => setSelectedCategory(cat)}
+                    className={`px-6 py-2 rounded-full font-semibold text-xs transition-all tracking-wide cursor-pointer shrink-0 ${
+                      selectedCategory === cat
+                        ? 'bg-[#00f2ff] text-[#00363a] shadow-[0_4px_12px_rgba(0,242,255,0.25)]'
+                        : 'bg-white/5 hover:bg-white/10 text-[#b9cacb] hover:text-[#e5e2e3]'
+                    }`}
+                  >
+                    {cat}
+                  </button>
+                ))}
+              </ScrollContainer>
+            </section>
+          )}
 
           {/* Main Results panel */}
           <section id="results-and-featured">
-            <h3 className="font-label-mono text-[10px] text-white/40 uppercase tracking-widest mb-4">
-              Matched results ({filteredLocalTracks.length})
-            </h3>
+            {selectedCategory === 'All' && openedFolder === null && openedPlaylistId === null ? (
+              <div className="flex flex-col gap-10 animate-fade-in">
+                {/* 1. User-Managed Playlists Section (always available for new users) */}
+                <PlaylistSection
+                  selectedPlaylistId={openedPlaylistId}
+                  onSelectPlaylist={setOpenedPlaylistId}
+                />
 
-            {filteredLocalTracks.length === 0 ? (
+                {/* 2. Smart Genre Folders Section (only when user has offline tracks) */}
+                {filteredLocalTracks.length === 0 ? (
+                  <div className="p-8 rounded-2xl border border-dashed border-white/10 bg-[#141314]/30 text-center flex flex-col items-center gap-3">
+                    <Music4 size={30} className="text-[#00f2ff]/40" />
+                    <div>
+                      <h4 className="text-sm font-bold text-white">
+                        {searchQuery.trim()
+                          ? 'No matching tracks in your Playlist library'
+                          : 'No tracks saved yet'}
+                      </h4>
+                      <p className="text-xs text-white/50 mt-1 max-w-md mx-auto">
+                        {searchQuery.trim()
+                          ? 'Try searching PlayMe Music or clear your filter to view your playlists.'
+                          : 'Create a playlist above and click "Add Music" to save songs from PlayMe Music, or upload your own tracks in My Studio.'}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-center gap-2 mt-1">
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('cloud')}
+                        className="px-4 py-2 rounded-full bg-pink-500/20 hover:bg-pink-500/30 text-pink-300 border border-pink-500/30 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-all"
+                      >
+                        <CloudLightning size={13} />
+                        <span>Browse PlayMe Music</span>
+                      </button>
+                      {searchQuery.trim() && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSearchQuery('');
+                            setSelectedCategory('All');
+                          }}
+                          className="px-4 py-2 rounded-full bg-white/5 hover:bg-white/10 text-white/70 hover:text-white text-xs font-semibold cursor-pointer transition-all"
+                        >
+                          Reset Filters
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/5 pt-6">
+                      <div>
+                        <h3 className="font-label-mono text-[11px] text-white/60 font-bold uppercase tracking-widest flex items-center gap-2">
+                          <Folder size={13} className="text-[#00f2ff]" />
+                          <span>Smart Genre Folders ({Object.keys(getGroupedTracks()).length})</span>
+                        </h3>
+                        <p className="text-[11px] text-white/40 mt-0.5">
+                          Auto-grouped by genre • click "Save as Playlist" on any folder to edit, rename & reorder
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+                      {Object.entries(getGroupedTracks()).map(([categoryName, tracks]) => {
+                        const coverUrl = tracks[0]?.coverUrl;
+                        return (
+                          <div
+                            key={categoryName}
+                            onClick={() => setOpenedFolder(categoryName)}
+                            className="bg-[#1c1b1c]/40 hover:bg-white/5 border border-white/5 hover:border-[#00f2ff]/30 p-3.5 rounded-2xl transition-all duration-300 cursor-pointer flex items-center gap-4 h-[116px] relative overflow-hidden group shadow-lg hover:shadow-[0_12px_30px_rgba(0,242,255,0.08)] hover:-translate-y-1"
+                          >
+                            {/* Gradient Glow backdrop */}
+                            <div className="absolute inset-0 bg-gradient-to-tr from-[#00f2ff]/5 via-transparent to-[#00f2ff]/0 opacity-0 group-hover:opacity-100 transition-opacity duration-500 pointer-events-none" />
+
+                            {/* Left Side: Folder details */}
+                            <div className="flex-1 flex flex-col justify-between h-full min-w-0 z-[2]">
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="w-8 h-8 rounded-lg bg-[#00f2ff]/10 text-[#00f2ff] flex items-center justify-center shadow-[0_0_10px_rgba(0,242,255,0.1)] group-hover:shadow-[0_0_15px_rgba(0,242,255,0.25)] transition-all duration-300 group-hover:scale-105 shrink-0">
+                                  <Folder size={16} className="fill-current" />
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={(e) => handleSaveFolderAsPlaylist(e, categoryName, tracks)}
+                                  title="Save as editable playlist"
+                                  className="px-2 py-1 rounded-lg bg-white/5 hover:bg-[#00f2ff]/20 text-white/50 hover:text-[#00f2ff] border border-white/5 hover:border-[#00f2ff]/30 text-[9px] font-bold uppercase tracking-wider flex items-center gap-1 opacity-80 group-hover:opacity-100 transition-all cursor-pointer shrink-0"
+                                >
+                                  <ListPlus size={11} />
+                                  <span className="hidden xl:inline">Save as Playlist</span>
+                                </button>
+                              </div>
+
+                              <div className="mt-1.5 min-w-0">
+                                <div className="flex justify-between items-start gap-2">
+                                  <h4 className="font-headline text-xs font-bold text-white uppercase tracking-wide group-hover:text-[#00f2ff] transition-colors truncate">
+                                    {categoryName}
+                                  </h4>
+                                  {tracks.some(t => t.hasLyrics) && (
+                                    <span className="text-[9px] bg-pink-500/20 text-pink-400 px-1.5 py-0.5 rounded-full font-bold whitespace-nowrap shadow-[0_0_10px_rgba(236,72,153,0.3)] border border-pink-500/30">
+                                      ♪
+                                    </span>
+                                  )}
+                                </div>
+                                <span className="text-[9px] font-mono font-medium text-[#b9cacb]/50 block mt-0.5">
+                                  {tracks.length} track{tracks.length > 1 ? 's' : ''}
+                                </span>
+                              </div>
+                            </div>
+
+                            {/* Right Side: 3D Rotated 4K Cover Sleeve */}
+                            <div className="relative w-20 h-20 shrink-0 overflow-hidden rounded-xl border border-white/10 shadow-[0_8px_20px_rgba(0,0,0,0.4)] transition-all duration-500 transform rotate-[6deg] group-hover:scale-105 group-hover:rotate-[3deg]">
+                              {coverUrl ? (
+                                <img
+                                  src={coverUrl}
+                                  alt={categoryName}
+                                  className="w-full h-full object-cover"
+                                  referrerPolicy="no-referrer"
+                                />
+                              ) : (
+                                <div className="w-full h-full bg-[#1c1b1c] flex items-center justify-center text-[#b9cacb]/30">
+                                  <Music4 size={24} />
+                                </div>
+                              )}
+                              <div className="absolute inset-0 bg-black/10 group-hover:bg-black/0 transition-colors" />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : openedPlaylistId !== null ? (
+              /* Inside Opened Custom Playlist */
+              <PlaylistSection
+                selectedPlaylistId={openedPlaylistId}
+                onSelectPlaylist={setOpenedPlaylistId}
+              />
+            ) : filteredLocalTracks.length === 0 ? (
               <div className="text-center py-20 text-[#b9cacb]">
                 <p className="text-sm">No tracks matched your search query or filters.</p>
                 <button
@@ -234,68 +372,11 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                 </button>
               </div>
             ) : selectedCategory === 'All' ? (
-              openedFolder === null ? (
-                /* Folders Grid View */
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6 animate-fade-in">
-                  {Object.entries(getGroupedTracks()).map(([categoryName, tracks]) => {
-                    const coverUrl = tracks[0]?.coverUrl;
-                    return (
-                      <div
-                        key={categoryName}
-                        onClick={() => setOpenedFolder(categoryName)}
-                        className="bg-[#1c1b1c]/40 hover:bg-white/5 border border-white/5 hover:border-[#00f2ff]/30 p-3.5 rounded-2xl transition-all duration-300 cursor-pointer flex items-center gap-4 h-[110px] relative overflow-hidden group shadow-lg hover:shadow-[0_12px_30px_rgba(0,242,255,0.08)] hover:-translate-y-1"
-                      >
-                        {/* Gradient Glow backdrop */}
-                        <div className="absolute inset-0 bg-gradient-to-tr from-[#00f2ff]/5 via-transparent to-[#00f2ff]/0 opacity-0 group-hover:opacity-100 transition-opacity duration-500 pointer-events-none" />
-
-                        {/* Left Side: Folder details */}
-                        <div className="flex-1 flex flex-col justify-between h-full min-w-0 z-[2]">
-                          <div className="w-8 h-8 rounded-lg bg-[#00f2ff]/10 text-[#00f2ff] flex items-center justify-center shadow-[0_0_10px_rgba(0,242,255,0.1)] group-hover:shadow-[0_0_15px_rgba(0,242,255,0.25)] transition-all duration-300 group-hover:scale-105 shrink-0">
-                            <Folder size={16} className="fill-current" />
-                          </div>
-
-                          <div className="mt-1.5 min-w-0">
-                            <div className="flex justify-between items-start gap-2">
-                                <h4 className="font-headline text-xs font-bold text-white uppercase tracking-wide group-hover:text-[#00f2ff] transition-colors truncate">
-                                  {categoryName}
-                                </h4>
-                                {tracks.some(t => t.hasLyrics) && (
-                                    <span className="text-[9px] bg-pink-500/20 text-pink-400 px-1.5 py-0.5 rounded-full font-bold whitespace-nowrap shadow-[0_0_10px_rgba(236,72,153,0.3)] border border-pink-500/30">
-                                      ♪
-                                    </span>
-                                )}
-                            </div>
-                            <span className="text-[9px] font-mono font-medium text-[#b9cacb]/50 block mt-0.5">
-                              {tracks.length} track{tracks.length > 1 ? 's' : ''}
-                            </span>
-                          </div>
-                        </div>
-
-                        {/* Right Side: 3D Rotated 4K Cover Sleeve */}
-                        <div className="relative w-20 h-20 shrink-0 overflow-hidden rounded-xl border border-white/10 shadow-[0_8px_20px_rgba(0,0,0,0.4)] transition-all duration-500 transform rotate-[6deg] group-hover:scale-105 group-hover:rotate-[3deg]">
-                          {coverUrl ? (
-                            <img
-                              src={coverUrl}
-                              alt={categoryName}
-                              className="w-full h-full object-cover"
-                              referrerPolicy="no-referrer"
-                            />
-                          ) : (
-                            <div className="w-full h-full bg-[#1c1b1c] flex items-center justify-center text-[#b9cacb]/30">
-                              <Music4 size={24} />
-                            </div>
-                          )}
-                          <div className="absolute inset-0 bg-black/10 group-hover:bg-black/0 transition-colors" />
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              ) : (
+              (
                 /* Inside Opened Category Folder */
                 <div className="space-y-6 animate-fade-in">
                   {/* Explorer Header Navigation Bar */}
-                  <div className="flex items-center justify-between bg-white/5 p-4 rounded-2xl border border-white/5 backdrop-blur-md">
+                  <div className="flex flex-wrap items-center justify-between gap-3 bg-white/5 p-4 rounded-2xl border border-white/5 backdrop-blur-md">
                     <div className="flex items-center gap-3">
                       <button
                         onClick={() => setOpenedFolder(null)}
@@ -305,16 +386,26 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                         <ArrowLeft size={16} />
                       </button>
                       <div className="flex flex-col">
-                        <span className="text-[9px] font-mono uppercase tracking-widest text-[#00f2ff] font-bold">Category Folder Directory</span>
+                        <span className="text-[9px] font-mono uppercase tracking-widest text-[#00f2ff] font-bold">Smart Genre Folder (Auto-Grouped)</span>
                         <h4 className="font-headline text-sm font-bold text-white uppercase flex items-center gap-2 mt-0.5">
                           <FolderOpen size={16} className="text-[#00f2ff]" />
                           <span>{openedFolder}</span>
                         </h4>
                       </div>
                     </div>
-                    <span className="text-xs text-[#b9cacb] font-medium bg-black/35 px-3.5 py-1.5 rounded-full border border-white/5">
-                      {(getGroupedTracks()[openedFolder] || []).length} file{ (getGroupedTracks()[openedFolder] || []).length > 1 ? 's' : '' } detected
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={(e) => handleSaveFolderAsPlaylist(e, openedFolder, getGroupedTracks()[openedFolder] || [])}
+                        className="px-3.5 py-1.5 rounded-full bg-[#00f2ff]/15 hover:bg-[#00f2ff] text-[#00f2ff] hover:text-[#00363a] border border-[#00f2ff]/30 text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer"
+                      >
+                        <ListPlus size={13} />
+                        <span>Save as Editable Playlist</span>
+                      </button>
+                      <span className="text-xs text-[#b9cacb] font-medium bg-black/35 px-3.5 py-1.5 rounded-full border border-white/5">
+                        {(getGroupedTracks()[openedFolder] || []).length} file{ (getGroupedTracks()[openedFolder] || []).length > 1 ? 's' : '' }
+                      </span>
+                    </div>
                   </div>
 
                   {/* Folder Tracks Grid */}
@@ -421,123 +512,19 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
           </section>
         </>
       ) : (
-        /* Cloud Search Results Component */
+        /* PlayMe Discover Hub — Moods, Genres, Listen Your Way, Podcasts, AI Discovery & Search */
         <section id="cloud-results">
-          <div className="flex items-center justify-between mb-4">
-            <h3 className="font-label-mono text-[10px] text-white/40 uppercase tracking-widest flex items-center gap-2">
-              <Logo size={14} withText={false} animate className="shrink-0" />
-              <span>Play Me ({cloudTracks.length})</span>
-            </h3>
-            {searchQuery.trim() && (
-              <span className="text-[10px] text-[#b9cacb] bg-[#feecff]/5 border border-[#fcddff]/10 px-2.5 py-1 rounded-full font-sans">
-                Full streaming support enabled
-              </span>
-            )}
-          </div>
-
-          {!searchQuery.trim() ? (
-            <div className="text-center py-20 text-[#b9cacb] border border-dashed border-white/5 rounded-3xl bg-[#141314]/20">
-              <Music4 size={32} className="mx-auto text-pink-500/40 mb-3 animate-pulse" />
-              <p className="text-sm font-semibold text-white">Start typing to search global cloud tracks</p>
-              <p className="text-xs text-white/50 mt-1 max-w-sm mx-auto">
-                Search through millions of official studio releases, covers, live concert sets, and regional classics.
-              </p>
-            </div>
-          ) : isLoadingCloud ? (
-            <div className="text-center py-24 text-pink-400">
-              <Loader2 size={36} className="mx-auto animate-spin mb-4 text-pink-500" />
-              <p className="text-sm font-semibold">Consulting YouTube Music global indexes...</p>
-              <p className="text-xs text-white/40 mt-1">Sourcing high-resolution audio files and covers</p>
-            </div>
-          ) : cloudError ? (
-            <div className="p-6 text-center border border-red-500/10 rounded-2xl bg-red-500/5 text-red-400">
-              <p className="text-sm font-bold">Search Proxy Offline</p>
-              <p className="text-xs mt-1 text-white/50">{cloudError}</p>
-            </div>
-          ) : cloudTracks.length === 0 ? (
-            <div className="text-center py-20 text-[#b9cacb]">
-              <p className="text-sm">No remote cloud results found for "{searchQuery}".</p>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {cloudTracks.map((track) => {
-                const isActive = currentTrack?.youtubeId === track.youtubeId || currentTrack?.id === track.id;
-                const isAdded = addedTrackIds[track.id] || allTracks.some(t => t.youtubeId === track.youtubeId);
-
-                return (
-                  <div
-                    key={track.id}
-                    onClick={() => playTrack(track, [...allTracks, ...cloudTracks])}
-                    className={`p-4 rounded-2xl border transition-all duration-300 flex items-center gap-4 cursor-pointer group/card relative ${
-                      isActive
-                        ? 'bg-gradient-to-r from-pink-500/10 to-rose-400/5 border-pink-500/30 shadow-[0_0_20px_rgba(244,63,94,0.05)]'
-                        : 'bg-[#1c1b1c]/40 hover:bg-white/5 border-white/5'
-                    }`}
-                  >
-                    {/* Track Art */}
-                    <div className="w-16 h-16 rounded-xl overflow-hidden relative shrink-0 border border-white/10">
-                      <img alt={track.title} className="w-full h-full object-cover" src={track.coverUrl} referrerPolicy="no-referrer" />
-                      <div className="absolute inset-0 bg-black/45 flex items-center justify-center opacity-0 group-hover/card:opacity-100 transition-opacity">
-                        <Play size={18} fill="currentColor" className="text-white" />
-                      </div>
-                    </div>
-
-                    {/* Track Info */}
-                    <div className="flex-grow min-w-0 pr-8">
-                      <div className="flex justify-between items-start gap-1">
-                        <h4
-                          className={`font-semibold text-sm truncate flex items-center gap-2 ${
-                            isActive ? 'text-pink-400' : 'text-white'
-                          }`}
-                        >
-                          <span className="truncate">{track.title}</span>
-                          {track.hasLyrics && (
-                            <span className="text-[9px] bg-pink-500/20 text-pink-400 px-1.5 py-0.5 rounded-full font-bold whitespace-nowrap shadow-[0_0_10px_rgba(236,72,153,0.3)] border border-pink-500/30">
-                              ♪ LYRICS
-                            </span>
-                          )}
-                        </h4>
-                      </div>
-                      <p className="text-xs text-[#b9cacb] mt-0.5 truncate">{track.artist}</p>
-                      <div className="flex items-center gap-2 mt-1.5">
-                        <span className="font-label-mono text-[9px] text-[#b9cacb]/60 inline-block font-medium bg-white/5 px-2 py-0.5 rounded-full uppercase tracking-wider select-none">
-                          Cloud Playable
-                        </span>
-                        {isAdded && (
-                          <span className="text-[9px] text-emerald-400 flex items-center gap-0.5 bg-emerald-500/10 px-1.5 py-0.5 rounded-full font-semibold">
-                            <CheckCircle2 size={9} /> Saved
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Action Buttons Container */}
-                    <div className="absolute right-4 flex items-center gap-1 z-20">
-                      <button
-                        onClick={(e) => handleAddToLibrary(e, track)}
-                        disabled={isAdded}
-                        className={`p-2 rounded-xl transition-all cursor-pointer ${
-                          isAdded
-                            ? 'text-emerald-400/60 bg-emerald-500/5'
-                            : 'text-[#b9cacb] hover:text-white bg-white/5 hover:bg-white/10 hover:scale-105 active:scale-95'
-                        }`}
-                        title={isAdded ? "Added to local My Studio" : "Add to local My Studio"}
-                      >
-                        {isAdded ? <CheckCircle2 size={16} /> : <Plus size={16} />}
-                      </button>
-
-                      <SongActionsMenu track={track} />
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
+          <PlayMeDiscoverHub
+            searchQuery={searchQuery}
+            onSearchQueryChange={setSearchQuery}
+            initialCategoryId={initialCategoryId}
+            onCategoryOpened={onCategoryOpened}
+          />
         </section>
       )}
 
-      {/* Podcast Directory Hub */}
-      <PodcastDirectory />
+      {/* Podcast Directory Hub (shown on Playlist tab; PlayMe Music tab has full 19-category Podcasts by Category) */}
+      {activeTab === 'local' && <PodcastDirectory />}
     </div>
   );
 };

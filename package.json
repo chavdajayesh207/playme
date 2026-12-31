@@ -5,7 +5,7 @@
   "description": "Immersive music streaming, podcasts, and real-time visualizers desktop app",
   "main": "electron/main.cjs",
   "private": true,
-  "version": "0.0.0",
+  "version": "5.5.0",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
@@ -14,6 +14,8 @@
     "preview": "vite preview",
     "desktop:dev": "npm run build && electron .",
     "dist:appimage": "npm run build && node -e \"require('fs').copyFileSync('dist/server.cjs','electron/server.cjs')\" && electron-builder --linux AppImage",
+    "dist:win": "npm run build && node -e \"require('fs').copyFileSync('dist/server.cjs','electron/server.cjs')\" && electron-builder --win nsis",
+    "dist:mac": "npm run build && node -e \"require('fs').copyFileSync('dist/server.cjs','electron/server.cjs')\" && electron-builder --mac dmg",
     "clean": "rm -rf dist server.js release",
     "lint": "tsc --noEmit"
   },

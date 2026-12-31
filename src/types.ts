@@ -35,7 +35,10 @@ export interface CustomPlaylist {
   name: string;
   description?: string;
   trackIds: string[];
+  tracks?: Track[];
   createdAt: string;
+  position?: number;
+  coverUrl?: string;
 }
 
 export enum NavigationTab {

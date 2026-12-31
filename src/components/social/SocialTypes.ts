@@ -115,6 +115,7 @@ export interface Message {
   createdAt: string;
   isRead: boolean;
   deleted?: boolean;
+  forwarded?: boolean;
 }
 
 export interface Chat {
@@ -130,6 +131,10 @@ export interface Chat {
   unreadCount: number;
   isPinned?: boolean;
   isMuted?: boolean;
+  mutedUntil?: string;
+  muteSound?: boolean;
+  wallpaper?: string;
+  autoDeleteSec?: number;
   updatedAt?: string;
 }
 
@@ -168,13 +173,43 @@ export interface ContactInviteRecord {
   createdAt: string;
 }
 
+export interface RoomChatMessage {
+  id: string;
+  userId: string;
+  displayName: string;
+  avatarUrl?: string;
+  avatarColor?: string;
+  text: string;
+  createdAt: string;
+}
+
+export interface RoomReactionEvent {
+  id: string;
+  roomId: string;
+  emoji: string;
+  userId: string;
+  displayName: string;
+}
+
+export interface RoomInvite {
+  roomId: string;
+  roomName: string;
+  host: SocialUser;
+  track?: SharedTrack;
+  memberCount: number;
+  sentAt: string;
+}
+
 export interface ListeningRoom {
   id: string;
   name: string;
   hostId: string;
+  chatId?: string;
   track?: SharedTrack;
+  queue?: SharedTrack[];
   status: 'playing' | 'paused';
   position: number;
+  updatedAt?: string;
   members: SocialUser[];
   createdAt: string;
 }

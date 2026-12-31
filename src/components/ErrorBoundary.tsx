@@ -60,7 +60,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
 
       if (this.props.inline) {
         return (
-          <div className="flex flex-col items-center justify-center p-8 text-center gap-4 min-h-[200px] w-full">
+          <div className="relative z-[60] flex flex-col items-center justify-center p-8 text-center gap-4 min-h-[200px] w-full">
             <AlertTriangle className="w-8 h-8 text-pink-500/60" />
             <div>
               <p className="text-sm font-semibold text-white/80">This section encountered an issue</p>
@@ -91,9 +91,9 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
         );
       }
 
-      // Full-page error recovery UI
+      // Full-page error recovery UI (always above #youtube-player-container z-[5]/z-[50])
       return (
-        <div className="min-h-screen bg-[#131314] flex flex-col items-center justify-center text-center p-8 gap-6">
+        <div className="fixed inset-0 z-[999] bg-[#131314] flex flex-col items-center justify-center text-center p-8 gap-6 overflow-y-auto">
           <div className="w-20 h-20 rounded-full bg-pink-500/10 flex items-center justify-center">
             <AlertTriangle className="w-10 h-10 text-pink-500" />
           </div>

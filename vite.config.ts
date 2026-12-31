@@ -6,6 +6,19 @@ import {defineConfig} from 'vite';
 export default defineConfig(() => {
   return {
     plugins: [react(), tailwindcss()],
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks: {
+            'vendor-react': ['react', 'react-dom'],
+            'vendor-motion': ['motion', 'framer-motion'],
+            'vendor-firebase': ['firebase/app', 'firebase/auth', 'firebase/storage'],
+            'vendor-icons': ['lucide-react'],
+            'vendor-socket': ['socket.io-client'],
+          },
+        },
+      },
+    },
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),

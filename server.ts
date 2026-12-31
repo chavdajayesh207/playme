@@ -4,11 +4,14 @@
  */
 
 import express from "express";
+import fs from "fs";
 import path from "path";
+import zlib from "zlib";
 import dotenv from "dotenv";
 import { GoogleGenAI, Type } from "@google/genai";
 import { serverDb } from "./server-db";
 import { SERVER_STATIC_TRACKS, ServerTrack } from "./static-tracks";
+import { TEST_CATALOG_EMAILS } from "./src/lib/testCatalogAccess";
 import crypto from "crypto";
 import ytdl from "@distube/ytdl-core";
 import { spawn } from "child_process";
@@ -18,6 +21,8 @@ import bcrypt from "bcryptjs";
 import { userDb } from "./server-user-db";
 import { socialDb } from "./server-social-db";
 import { registerSocialRoutes, attachSocialSocket } from "./server-social-routes";
+import { registerMusicMetaRoutes } from "./server-music-meta-routes";
+import { registerDiscoverRoutes } from "./server-discover-routes";
 import cron from 'node-cron';
 import { UAParser } from "ua-parser-js";
 import { getWelcomeEmailHtml, getRecoveryCodeEmailHtml, getVerificationEmailHtml, getForgotOtpEmailHtml } from "./email-templates";
@@ -26,6 +31,37 @@ dotenv.config({ path: process.env.PLAYME_ENV_PATH || path.join(process.cwd(), ".
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3001;
+
+// Lightweight gzip compression for JSON / text / JS / CSS responses (zero extra deps)
+app.use((req, res, next) => {
+  const acceptEncoding = String(req.headers["accept-encoding"] || "");
+  if (!acceptEncoding.includes("gzip") || req.method === "HEAD") return next();
+  if (req.path.startsWith("/api/downloads/") || req.path.startsWith("/api/stream")) return next();
+
+  const origJson = res.json.bind(res);
+  res.json = (body: any) => {
+    try {
+      const payload = Buffer.from(JSON.stringify(body));
+      if (payload.length < 1024 || res.headersSent) {
+        return origJson(body);
+      }
+      zlib.gzip(payload, { level: 4 }, (err, compressed) => {
+        if (err || res.headersSent) {
+          return origJson(body);
+        }
+        res.setHeader("Content-Type", "application/json; charset=utf-8");
+        res.setHeader("Content-Encoding", "gzip");
+        res.setHeader("Vary", "Accept-Encoding");
+        res.setHeader("Content-Length", String(compressed.length));
+        res.end(compressed);
+      });
+      return res;
+    } catch {
+      return origJson(body);
+    }
+  };
+  next();
+});
 
 app.use(express.json({ limit: "60mb" }));
 app.use(express.urlencoded({ limit: "60mb", extended: true }));
@@ -1085,12 +1121,44 @@ app.post('/api/home/refresh', async (req, res) => {
   return res.json({ success: true, message: 'Home data refreshed', updatedAt: new Date().toISOString() });
 });
 
+// Optional JWT decoder helper for routes that adapt data per user without blocking guests
+function getOptionalUser(req: any): { id?: string; email?: string } | null {
+  const authHeader = req.headers?.authorization;
+  const token = authHeader && authHeader.split(" ")[1];
+  if (!token) return null;
+  try {
+    return jwt.verify(token, JWT_SECRET) as { id?: string; email?: string };
+  } catch {
+    return null;
+  }
+}
+
+function isTestCatalogAccount(email?: string | null): boolean {
+  if (!email) return false;
+  const envRaw = process.env.PLAYME_TEST_CATALOG_EMAILS || "";
+  const allowed = envRaw
+    ? envRaw.split(",").map((e) => e.trim().toLowerCase()).filter(Boolean)
+    : TEST_CATALOG_EMAILS.map((e) => e.toLowerCase());
+  return allowed.includes(email.trim().toLowerCase());
+}
+
+function getTracksForRequest(req: any): ServerTrack[] {
+  const user = getOptionalUser(req);
+  const allowTestCatalog = isTestCatalogAccount(user?.email);
+  const customTracks = serverDb.getTracksArray().filter((t: any) => {
+    if (allowTestCatalog) {
+      return !t.userId || t.userId === user?.id;
+    }
+    return Boolean(user?.id && t.userId === user.id);
+  });
+  return allowTestCatalog ? [...SERVER_STATIC_TRACKS, ...customTracks] : customTracks;
+}
+
 // ==========================================
-// 1. GET /api/songs -> Return combined live data through API
+// 1. GET /api/songs -> Return user-scoped tracks (test catalog only for testing account)
 app.get("/api/songs", (req, res) => {
   const { category, genre } = req.query;
-  const customTracks = serverDb.getTracksArray();
-  const allTracks = [...SERVER_STATIC_TRACKS, ...customTracks];
+  const allTracks = getTracksForRequest(req);
 
   const targetFilter = (category || genre) as string;
   if (targetFilter) {
@@ -1105,10 +1173,9 @@ app.get("/api/songs", (req, res) => {
   return res.json({ tracks: allTracks });
 });
 
-// 2. GET /api/songs/categories -> Real-time organization of all catalogs
+// 2. GET /api/songs/categories -> Real-time organization of user-scoped catalogs
 app.get("/api/songs/categories", (req, res) => {
-  const customTracks = serverDb.getTracksArray();
-  const allTracks = [...SERVER_STATIC_TRACKS, ...customTracks];
+  const allTracks = getTracksForRequest(req);
 
   const groupings: Record<string, ServerTrack[]> = {};
   allTracks.forEach(t => {
@@ -1148,7 +1215,8 @@ app.post("/api/songs/upload", (req, res) => {
   const playUrl = audioBase64 ? `/api/songs/audio/${id}` : (isYoutube ? `https://www.youtube.com/watch?v=${youtubeId}` : "/api/songs/audio/default");
   const playCoverUrl = coverBase64 ? `/api/songs/cover/${id}` : (coverUrl || "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=500");
 
-  const newTrack: ServerTrack = {
+  const authUser = getOptionalUser(req);
+  const newTrack: ServerTrack & { userId?: string } = {
     id,
     title,
     artist,
@@ -1161,6 +1229,7 @@ app.post("/api/songs/upload", (req, res) => {
     isYoutube: !!isYoutube,
     youtubeId: youtubeId || "",
     createdAt: Date.now(), // timestamp set so it evicts in 7 days
+    ...(authUser?.id ? { userId: authUser.id } : {}),
   };
 
   let audioBuffer: Buffer | undefined;
@@ -2105,6 +2174,42 @@ app.post("/api/email/recovery", async (req, res) => {
 const JWT_SECRET = process.env.JWT_SECRET || "playme-super-secret-key-1729";
 
 // Middleware to authenticate JWT token
+function buildSessionRecord(req: any, sessionId: string) {
+  const rawUa = String(req.headers["user-agent"] || "");
+  const ua = new UAParser(rawUa);
+  const browser = ua.getBrowser();
+  const os = ua.getOS();
+  const device = ua.getDevice();
+  const isElectron = /electron\//i.test(rawUa);
+  const deviceInfo = isElectron
+    ? "Desktop App"
+    : device.type === "mobile"
+    ? "Mobile"
+    : device.type === "tablet"
+    ? "Tablet"
+    : "Desktop";
+  const osName = os.name ? `${os.name} ${os.version || ""}`.trim() : "Unknown OS";
+  const cleanBrowserVer = String(browser.version || "").replace(/\.0(?:\.0)+$/, "").trim();
+  const browserName = isElectron
+    ? "PlayMe Desktop"
+    : browser.name
+    ? `${browser.name}${cleanBrowserVer ? ` ${cleanBrowserVer}` : ""}`.trim()
+    : "Unknown Browser";
+  const forwarded = String(req.headers["x-forwarded-for"] || "").split(",")[0].trim();
+  const rawIp = forwarded || req.socket?.remoteAddress || "Unknown IP";
+  const ipAddress = rawIp === "::1" || rawIp === "::ffff:127.0.0.1" ? "127.0.0.1" : rawIp.replace(/^::ffff:/, "");
+  const now = Date.now();
+  return {
+    sessionId,
+    deviceInfo,
+    os: osName,
+    browser: browserName,
+    ipAddress,
+    loginTime: now,
+    lastActive: now,
+  };
+}
+
 function authenticateToken(req: any, res: any, next: any) {
   const authHeader = req.headers['authorization'];
   const token = authHeader && authHeader.split(' ')[1];
@@ -2154,23 +2259,7 @@ app.post("/api/auth/signup", async (req, res) => {
     
     // Generate Session
     const sessionId = crypto.randomUUID();
-    const ua = new UAParser(req.headers['user-agent'] || '');
-    const browser = ua.getBrowser();
-    const os = ua.getOS();
-    const device = ua.getDevice();
-    const deviceInfo = device.type === 'mobile' ? 'Mobile' : 'Desktop';
-    const osName = os.name ? `${os.name} ${os.version || ''}`.trim() : 'Unknown OS';
-    const browserName = browser.name ? `${browser.name} ${browser.version || ''}`.trim() : 'Unknown Browser';
-    
-    userDb.addSession(user.id, {
-      sessionId,
-      deviceInfo,
-      os: osName,
-      browser: browserName,
-      ipAddress: (req.headers['x-forwarded-for'] as string) || req.socket?.remoteAddress || 'Unknown IP',
-      loginTime: Date.now(),
-      lastActive: Date.now()
-    });
+    userDb.addSession(user.id, buildSessionRecord(req, sessionId));
     
     // Generate JWT
     const token = jwt.sign({ id: user.id, email: user.email, sessionId }, JWT_SECRET, { expiresIn: "7d" });
@@ -2228,23 +2317,7 @@ app.post("/api/auth/login", async (req, res) => {
 
     // Generate Session
     const sessionId = crypto.randomUUID();
-    const ua = new UAParser(req.headers['user-agent'] || '');
-    const browser = ua.getBrowser();
-    const os = ua.getOS();
-    const device = ua.getDevice();
-    const deviceInfo = device.type === 'mobile' ? 'Mobile' : 'Desktop';
-    const osName = os.name ? `${os.name} ${os.version || ''}`.trim() : 'Unknown OS';
-    const browserName = browser.name ? `${browser.name} ${browser.version || ''}`.trim() : 'Unknown Browser';
-    
-    userDb.addSession(user.id, {
-      sessionId,
-      deviceInfo,
-      os: osName,
-      browser: browserName,
-      ipAddress: (req.headers['x-forwarded-for'] as string) || req.socket?.remoteAddress || 'Unknown IP',
-      loginTime: Date.now(),
-      lastActive: Date.now()
-    });
+    userDb.addSession(user.id, buildSessionRecord(req, sessionId));
 
     // Generate JWT
     const token = jwt.sign({ id: user.id, email: user.email, sessionId }, JWT_SECRET, { expiresIn: "7d" });
@@ -2294,11 +2367,39 @@ app.get("/api/auth/me", authenticateToken, (req: any, res) => {
 // Session Management API
 app.get("/api/auth/sessions", authenticateToken, (req: any, res) => {
   try {
-    const sessions = userDb.getSessions(req.user.id);
+    const sessions = userDb.getSessions(req.user.id, req.user.sessionId);
     res.json({
       sessions,
       currentSessionId: req.user.sessionId || null
     });
+  } catch (err: any) {
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+app.post("/api/auth/sessions/cleanup", authenticateToken, (req: any, res) => {
+  try {
+    const { removedCount, sessions } = userDb.cleanupSessions(req.user.id, req.user.sessionId);
+    res.json({
+      success: true,
+      removedCount,
+      sessions,
+      currentSessionId: req.user.sessionId || null,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+app.patch("/api/auth/sessions/:sessionId", authenticateToken, (req: any, res) => {
+  try {
+    const { sessionId } = req.params;
+    const label = typeof req.body?.label === "string" ? req.body.label : "";
+    const updated = userDb.renameSession(req.user.id, sessionId, label);
+    if (!updated) {
+      return res.status(404).json({ error: "Session not found" });
+    }
+    res.json({ success: true, session: updated });
   } catch (err: any) {
     res.status(500).json({ error: "Internal server error" });
   }
@@ -2319,12 +2420,10 @@ app.delete("/api/auth/sessions/:sessionId", authenticateToken, (req: any, res) =
 
 app.delete("/api/auth/sessions", authenticateToken, (req: any, res) => {
   try {
-    if (req.user.sessionId) {
-      userDb.clearSessions(req.user.id, req.user.sessionId);
-    } else {
-      userDb.clearSessions(req.user.id);
-    }
-    res.json({ success: true, message: "All other sessions revoked" });
+    const removedCount = req.user.sessionId
+      ? userDb.clearSessions(req.user.id, req.user.sessionId)
+      : userDb.clearSessions(req.user.id);
+    res.json({ success: true, removedCount, message: "All other sessions revoked" });
   } catch (err: any) {
     res.status(500).json({ error: "Internal server error" });
   }
@@ -2400,8 +2499,10 @@ app.get("/api/user/sync", authenticateToken, (req: any, res) => {
     }
     return res.json({
       favorites: user.favorites || [],
+      favoriteTracks: user.favoriteTracks || [],
+      queue: user.queue || [],
       history: user.history || [],
-      followedArtists: user.followedArtists || [],
+      followedArtists: Array.from(new Set([...(user.followedArtists || []), ...socialDb.listFollowedArtists(req.user.id)])),
       playlists: user.playlists || []
     });
   } catch (err: any) {
@@ -2418,10 +2519,12 @@ app.post("/api/user/sync", authenticateToken, express.json({ limit: "5mb" }), (r
       return res.status(404).json({ error: "User not found" });
     }
 
-    const { favorites, history, followedArtists, playlists } = req.body;
+    const { favorites, favoriteTracks, queue, history, followedArtists, playlists } = req.body;
     
     const updates: any = {};
     if (Array.isArray(favorites)) updates.favorites = favorites;
+    if (Array.isArray(favoriteTracks)) updates.favoriteTracks = favoriteTracks.slice(0, 200);
+    if (Array.isArray(queue)) updates.queue = queue.slice(0, 150);
     if (Array.isArray(history)) updates.history = history;
     if (Array.isArray(followedArtists)) updates.followedArtists = followedArtists;
     if (Array.isArray(playlists)) updates.playlists = playlists;
@@ -2623,19 +2726,7 @@ app.post("/api/auth/google-signin", async (req, res) => {
     socialDb.syncUser(user);
 
     const sessionId = crypto.randomUUID();
-    const ua = new UAParser(req.headers["user-agent"] || "");
-    const browser = ua.getBrowser();
-    const os = ua.getOS();
-    const device = ua.getDevice();
-    userDb.addSession(user.id, {
-      sessionId,
-      deviceInfo: device.type === "mobile" ? "Mobile" : "Desktop",
-      os: os.name ? `${os.name} ${os.version || ""}`.trim() : "Unknown OS",
-      browser: browser.name ? `${browser.name} ${browser.version || ""}`.trim() : "Unknown Browser",
-      ipAddress: (req.headers["x-forwarded-for"] as string) || req.socket?.remoteAddress || "Unknown IP",
-      loginTime: Date.now(),
-      lastActive: Date.now(),
-    });
+    userDb.addSession(user.id, buildSessionRecord(req, sessionId));
 
     const token = jwt.sign({ id: user.id, email: user.email, sessionId }, JWT_SECRET, { expiresIn: "7d" });
     res.json({
@@ -2658,9 +2749,118 @@ app.post("/api/auth/google-signin", async (req, res) => {
 });
 
 // ==========================================
+// PlayMe App Downloads (Desktop, Windows, macOS, Android, iOS)
+// ==========================================
+const PLAYME_APP_VERSION = (() => {
+  try {
+    const pkgPath = path.join(process.cwd(), "package.json");
+    if (fs.existsSync(pkgPath)) {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf-8"));
+      if (pkg?.version && pkg.version !== "0.0.0") return String(pkg.version);
+    }
+  } catch { /* ignore */ }
+  return "5.5.0";
+})();
+
+const DOWNLOAD_SPECS = {
+  desktop: {
+    label: "Desktop App",
+    platform: "Linux (x86_64 AppImage)",
+    fileName: "PlayMe-x86_64.AppImage",
+    localPath: () => path.join(process.cwd(), "release", "PlayMe-x86_64.AppImage"),
+    envUrl: () => process.env.PLAYME_DESKTOP_URL || "",
+    mimeType: "application/octet-stream",
+    buildCommand: "npm run dist:appimage",
+  },
+  windows: {
+    label: "Windows App",
+    platform: "Windows 10/11 (x64 Installer)",
+    fileName: `PlayMe-Setup-${PLAYME_APP_VERSION}.exe`,
+    localPath: () => path.join(process.cwd(), "release", `PlayMe-Setup-${PLAYME_APP_VERSION}.exe`),
+    envUrl: () => process.env.PLAYME_WINDOWS_URL || "",
+    mimeType: "application/vnd.microsoft.portable-executable",
+    buildCommand: "npm run dist:win",
+  },
+  macos: {
+    label: "macOS App",
+    platform: "macOS (Apple Silicon DMG)",
+    fileName: `PlayMe-${PLAYME_APP_VERSION}-arm64.dmg`,
+    localPath: () => path.join(process.cwd(), "release", `PlayMe-${PLAYME_APP_VERSION}-arm64.dmg`),
+    envUrl: () => process.env.PLAYME_MACOS_URL || "",
+    mimeType: "application/x-apple-diskimage",
+    buildCommand: "npm run dist:mac",
+  },
+  android: {
+    label: "Android App",
+    platform: "Android (.apk)",
+    fileName: "PlayMe.apk",
+    localPath: () => path.join(process.cwd(), "mobile", "builds", "PlayMe.apk"),
+    envUrl: () => process.env.PLAYME_ANDROID_URL || "",
+    mimeType: "application/vnd.android.package-archive",
+    buildCommand: "cd mobile && npm run build:android:apk",
+  },
+  ios: {
+    label: "iOS App",
+    platform: "iPhone / iPad (.ipa)",
+    fileName: "PlayMe.ipa",
+    localPath: () => path.join(process.cwd(), "mobile", "builds", "PlayMe.ipa"),
+    envUrl: () => process.env.PLAYME_IOS_URL || "",
+    mimeType: "application/octet-stream",
+    buildCommand: "cd mobile && npm run build:ios:ipa",
+  },
+} as const;
+
+app.get("/api/downloads/status", (_req, res) => {
+  const result: Record<string, any> = {};
+  for (const [key, spec] of Object.entries(DOWNLOAD_SPECS)) {
+    const extUrl = spec.envUrl().trim();
+    const localFile = spec.localPath();
+    const existsLocally = fs.existsSync(localFile);
+    const stat = existsLocally ? fs.statSync(localFile) : null;
+    result[key] = {
+      id: key,
+      label: spec.label,
+      platform: spec.platform,
+      fileName: spec.fileName,
+      version: PLAYME_APP_VERSION,
+      available: Boolean(extUrl || existsLocally),
+      source: extUrl ? "external" : existsLocally ? "local" : "none",
+      sizeBytes: stat ? stat.size : null,
+      updatedAt: stat ? stat.mtime.toISOString() : null,
+      downloadUrl: extUrl || (existsLocally ? `/api/downloads/${key}` : null),
+      buildCommand: spec.buildCommand,
+    };
+  }
+  res.json(result);
+});
+
+app.get("/api/downloads/:platform", (req, res) => {
+  const key = String(req.params.platform || "") as keyof typeof DOWNLOAD_SPECS;
+  const spec = DOWNLOAD_SPECS[key];
+  if (!spec) {
+    return res.status(404).json({ error: "Unknown platform. Use desktop, windows, macos, android, or ios." });
+  }
+  const extUrl = spec.envUrl().trim();
+  if (extUrl) {
+    return res.redirect(302, extUrl);
+  }
+  const localFile = spec.localPath();
+  if (!fs.existsSync(localFile)) {
+    return res.status(404).json({
+      error: `${spec.fileName} is not built yet. Build it with: ${spec.buildCommand}`,
+    });
+  }
+  res.setHeader("Content-Type", spec.mimeType);
+  res.setHeader("Content-Disposition", `attachment; filename="${spec.fileName}"`);
+  return res.download(localFile, spec.fileName);
+});
+
+// ==========================================
 // PlayMe Social — REST API & Socket.IO
 // ==========================================
 registerSocialRoutes(app, JWT_SECRET, authenticateToken);
+registerMusicMetaRoutes(app, JWT_SECRET, authenticateToken, LASTFM_API_KEY, GENIUS_ACCESS_TOKEN);
+registerDiscoverRoutes(app, ai, authenticateToken);
 
 async function startServer() {
   if (process.env.NODE_ENV !== "production") {
@@ -2672,8 +2872,18 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = process.env.PLAYME_DIST_DIR || path.join(process.cwd(), "dist");
-    app.use(express.static(distPath));
+    app.use(express.static(distPath, {
+      etag: true,
+      maxAge: "1y",
+      immutable: true,
+      setHeaders: (res, filePath) => {
+        if (filePath.endsWith(".html")) {
+          res.setHeader("Cache-Control", "no-cache");
+        }
+      },
+    }));
     app.get("*", (req, res) => {
+      res.setHeader("Cache-Control", "no-cache");
       res.sendFile(path.join(distPath, "index.html"));
     });
   }

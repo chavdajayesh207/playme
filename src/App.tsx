@@ -11,6 +11,9 @@ import { AuthProvider, useAuth } from './components/AuthContext';
 import { SocialProvider } from './components/social/SocialContext';
 import { MavFarmView } from './components/MavFarmView';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { LaunchSplash } from './components/LaunchSplash';
+import { CallOverlay } from './components/social/CallOverlay';
+import { GlobalListeningRoom } from './components/social/ListeningRoomModal';
 
 const AuthModal = lazy(() => import('./components/AuthModal').then(m => ({ default: m.AuthModal })));
 const UserProfilePortal = lazy(() => import('./components/UserProfilePortal').then(m => ({ default: m.UserProfilePortal })));
@@ -120,6 +123,10 @@ const MainAppContent: React.FC = () => {
         {/* PremiumUpgradeModal internal logic triggers its own open state via context, so we just render it. It's safe to load once MavFarmView is idle, but for now we'll just let it load since it's lazy. */}
         <PremiumUpgradeModal />
       </Suspense>
+      <CallOverlay />
+      <ErrorBoundary fallback={null}>
+        <GlobalListeningRoom />
+      </ErrorBoundary>
     </div>
   );
 };
@@ -127,6 +134,7 @@ const MainAppContent: React.FC = () => {
 export default function App() {
   return (
     <ErrorBoundary>
+      <LaunchSplash />
       <AuthProvider>
         <AudioPlayerProvider>
           <SocialProvider>

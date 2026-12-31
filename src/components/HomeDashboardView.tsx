@@ -1,664 +1,997 @@
 /**
  * HomeDashboardView.tsx
- * Full Amazon Music-style personalized home dashboard.
- *
- * 🤖 AI PERSONALIZATION: Sections are dynamically ordered based on user's
- * listening history. The more you listen, the better it gets. Sections
- * most relevant to your taste rise to the top automatically.
+ * PlayMe AI-Personalized Home Dashboard
+ * - Dynamic taste-based Hero, Quick Picks, Made For You, Because You Listen, & Trending in Your Languages
+ * - Real circular Deezer artist portraits (filters out record labels & uploader channels)
+ * - Strict song-level deduplication & clean titles across every row (zero duplicate songs / 78-min playlists)
+ * - Seamless borderless frosted-glass PlayMe UI with generous bottom clearance above floating dock
  */
 
-import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import {
+  Play,
+  Pause,
+  Heart,
+  ChevronLeft,
+  ChevronRight,
+  Loader2,
+  RefreshCw,
+  Radio,
+  Sparkles,
+  Mic2,
+  Clock,
+} from 'lucide-react';
 import { Track } from '../types';
 import { useAudioPlayer } from './AudioPlayerContext';
-import { Play, Pause, Loader2, RefreshCw, Flame, ChevronRight, Sparkles, Radio, Tag } from 'lucide-react';
-import { HomeRail, RailTrack } from './HomeRail';
+import { useAuth } from './AuthContext';
+import { SongActionsMenu } from './SongActionsMenu';
+import { DiscoverCategoryIcon } from './DiscoverCategoryIcon';
+import { DiscoverCategoryPage } from './DiscoverCategoryPage';
+import { MOOD_CATEGORIES, GENRE_CATEGORIES, type DiscoverCategoryItem } from '../lib/discoverCatalog';
 import { TOP_LYRIC_TRACKS } from '../topLyricTracks';
+import { getTopArtists } from '../lib/recommendation';
+import { getRecentTracks, getFrequentTracks, ListenEvent } from '../lib/behaviorTracker';
+import { resolvePlayableTrack } from '../lib/resolveDiscoverTrack';
 import {
-  getMadeForYou, getTimeSectionLabel, getTopArtists, getPersonalizedNewSectionOrder
-} from '../lib/recommendation';
-import { getRecentTracks, getFrequentTracks, buildTasteSignals, ListenEvent } from '../lib/behaviorTracker';
+  cleanArtistName,
+  dedupeTracks,
+  extractCoreSongTitle,
+  isLabelChannel,
+} from '../lib/trackDedupe';
 
-// ─── Types ────────────────────────────────────────────────────────────────────
-interface HomeTrack {
-  id: string; title: string; artist: string; album?: string; duration: number;
-  url: string; coverUrl: string; genre: string; description?: string;
-  isYoutube: boolean; youtubeId: string; views?: string; likes?: string;
-  publishedAt?: string; channelTitle?: string;
+interface HomeDashboardViewProps {
+  onBrowseAll: () => void;
+  onSelectCategory?: (categoryId: string) => void;
+  onOpenPodcasts?: () => void;
+  onClose?: () => void;
 }
 
-interface HomeCategory { title: string; emoji: string; tracks: HomeTrack[]; }
-
-interface HomeData {
-  trending: HomeCategory;
-  songsForYou?: HomeCategory;
-  popularPlaylists: HomeCategory;
-  topCharts: HomeCategory;
-  recentlyReleased: HomeCategory;
-  recommended: HomeCategory;
-  livePerformances: HomeCategory;
-  ultraHdPlaylists?: HomeCategory;
-  trendingPlaylists?: HomeCategory;
-  albumsForYou?: HomeCategory;
-  popularContent?: HomeCategory;
-  basedOnRecents?: HomeCategory;
-  // New sections
-  stayUpbeat?: HomeCategory;
-  newReleasesForYou?: HomeCategory;
-  hotPlaylists?: HomeCategory;
-  communityPlaylists?: HomeCategory;
-  soulSoothers?: HomeCategory;
-  decades90s?: HomeCategory;
-  stayIndie?: HomeCategory;
-  onTheRoad?: HomeCategory;
-  stationsForYou?: HomeCategory;
-  updatedAt: string | null;
-  message?: string;
+interface PersonalizedPayload {
+  greeting: string;
+  primaryArtist: string;
+  relatedArtistLabel: string;
+  heroPick: Track | null;
+  heroUpNext: Track[];
+  madeForYou: Track[];
+  becauseYouPlayed: Track[];
+  trendingForYou: Track[];
+  topArtists: Array<{ name: string; photoUrl: string; fans: number }>;
+  activeLanguages: string[];
 }
 
-interface HomeDashboardViewProps { onBrowseAll: () => void; onClose?: () => void; }
-
-// ─── Utilities ────────────────────────────────────────────────────────────────
-function formatViews(views: string | undefined): string {
-  if (!views) return '';
-  const n = parseInt(views, 10);
-  if (isNaN(n)) return views;
-  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(1)}B`;
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
-  return n.toString();
-}
-
-function timeAgo(dateStr: string | undefined): string {
-  if (!dateStr) return '';
-  const diff = Date.now() - new Date(dateStr).getTime();
-  const days = Math.floor(diff / 86400000);
-  if (days === 0) return 'Today'; if (days === 1) return 'Yesterday';
-  if (days < 7) return `${days}d ago`; if (days < 30) return `${Math.floor(days / 7)}w ago`;
-  if (days < 365) return `${Math.floor(days / 30)}mo ago`;
-  return `${Math.floor(days / 365)}y ago`;
-}
-
-function homeTrackToRailTrack(ht: HomeTrack): RailTrack {
-  return {
-    id: ht.id, title: ht.title, artist: ht.artist, channelTitle: ht.channelTitle,
-    album: ht.album || 'YouTube Music', duration: ht.duration, url: ht.url,
-    coverUrl: ht.coverUrl, genre: ht.genre || 'Music', description: ht.description,
-    isYoutube: ht.isYoutube, youtubeId: ht.youtubeId, views: ht.views, publishedAt: ht.publishedAt,
-  };
-}
-
-function listenEventToRailTrack(e: ListenEvent): RailTrack {
-  return {
-    id: e.trackId, title: e.title, artist: e.artist, duration: e.duration || 0,
-    url: e.url || '', coverUrl: e.coverUrl, genre: e.genre, isYoutube: true,
-    youtubeId: e.youtubeId || '', album: e.album,
-  };
-}
-
-function homeTrackToTrack(ht: HomeTrack): Track {
-  return {
-    id: ht.id, title: ht.title, artist: ht.artist, album: ht.album || 'YouTube Music',
-    duration: ht.duration, url: ht.url, coverUrl: ht.coverUrl, genre: ht.genre || 'Music',
-    isYoutube: ht.isYoutube, youtubeId: ht.youtubeId,
-  };
-}
-
-// ─── Static data ──────────────────────────────────────────────────────────────
-const ETERNAL_CLASSICS: RailTrack[] = [
-  { id: 'ec-1', title: 'Anand Bakshi Signature', artist: 'Kishore Kumar, R. D. Burman', duration: 5711, url: 'https://youtube.com/watch?v=_lQ7jA7pWkM', coverUrl: 'https://i.ytimg.com/vi/_lQ7jA7pWkM/hq720.jpg', genre: 'Bollywood', isYoutube: true, youtubeId: '_lQ7jA7pWkM' },
-  { id: 'ec-2', title: 'Best of Retro Romance: Bollywood', artist: 'Asha Bhosle, Mohammed Rafi', duration: 2570, url: 'https://youtube.com/watch?v=kNWxcffZGL0', coverUrl: 'https://i.ytimg.com/vi/kNWxcffZGL0/hq720.jpg', genre: 'Bollywood', isYoutube: true, youtubeId: 'kNWxcffZGL0' },
-  { id: 'ec-3', title: 'Unforgettable R. D. Burman', artist: 'Anup Ghosal, R. D. Burman', duration: 1524, url: 'https://youtube.com/watch?v=Jcmrtv7vLGc', coverUrl: 'https://i.ytimg.com/vi/Jcmrtv7vLGc/hqdefault.jpg', genre: 'Bollywood', isYoutube: true, youtubeId: 'Jcmrtv7vLGc' },
-  { id: 'ec-4', title: '70s Bollywood Romance', artist: 'Kishore Kumar, Kalyanji', duration: 5405, url: 'https://youtube.com/watch?v=CeO-2xTCDTU', coverUrl: 'https://i.ytimg.com/vi/CeO-2xTCDTU/hq720.jpg', genre: 'Bollywood', isYoutube: true, youtubeId: 'CeO-2xTCDTU' },
-  { id: 'ec-5', title: 'Unforgettable Asha Bhosle', artist: 'Asha Bhosle, Mohammed Rafi', duration: 4066, url: 'https://youtube.com/watch?v=v2XRkY27b2s', coverUrl: 'https://i.ytimg.com/vi/v2XRkY27b2s/hq720.jpg', genre: 'Bollywood', isYoutube: true, youtubeId: 'v2XRkY27b2s' },
-  { id: 'ec-6', title: '60s Bollywood Romance', artist: 'Lata Mangeshkar, Mohammed Rafi', duration: 322, url: 'https://youtube.com/watch?v=v13cUeX6_co', coverUrl: 'https://i.ytimg.com/vi/v13cUeX6_co/hq720.jpg', genre: 'Bollywood', isYoutube: true, youtubeId: 'v13cUeX6_co' },
-  { id: 'ec-7', title: '70s Bollywood Flashback', artist: 'Kishore Kumar, Asha Bhosle', duration: 7429, url: 'https://youtube.com/watch?v=c6x8eSUbsRQ', coverUrl: 'https://i.ytimg.com/vi/c6x8eSUbsRQ/hq720.jpg', genre: 'Bollywood', isYoutube: true, youtubeId: 'c6x8eSUbsRQ' },
-  { id: 'ec-8', title: '80s Bollywood Flashback', artist: 'Kishore Kumar, Asha Bhosle', duration: 9346, url: 'https://youtube.com/watch?v=8ZLnS0hnS2U', coverUrl: 'https://i.ytimg.com/vi/8ZLnS0hnS2U/hq720.jpg', genre: 'Bollywood', isYoutube: true, youtubeId: '8ZLnS0hnS2U' },
+const MOOD_CHIPS = [
+  { id: 'all', label: 'All' },
+  { id: 'love', label: 'Romance' },
+  { id: 'chill', label: 'Chill' },
+  { id: 'workout', label: 'Workout' },
+  { id: 'focus', label: 'Focus' },
+  { id: 'party', label: 'Party' },
+  { id: 'travel', label: 'Night Drive' },
 ];
 
-const GENRE_TAGS = [
-  'Bollywood', 'Indian Pop', 'Ghazal', 'Pop', 'Indie', 'Alternative', 'Punjabi Pop',
-  'Dance & Electronic', 'Rock', 'Tollywood', 'Kollywood', 'Hip-Hop', 'Sandalwood', 'Mollywood',
-  'K-Pop', 'Children\'s Music', 'Jazz', 'Country', 'LATIN', 'Afro', 'R&B',
-  'Rabindra Sangeet', 'Indian Classical', 'Indian Devotional', 'Sufi', 'Lo-Fi',
-];
+const FALLBACK_COVER =
+  'https://images.unsplash.com/photo-1470225620780-dba8ba36b745?w=500&auto=format&fit=crop&q=60';
 
-// ─── Sub-components ───────────────────────────────────────────────────────────
+const LONG_MIX_RE = /\b(jukebox|nonstop|non-?stop|playlist|full\s*album|compilation|most\s*streamed|\d+\s*hours?|mashup\s*\d+|top\s*\d+\s*songs)\b/i;
 
-/** Cinematic hero banner that rotates through trending tracks */
-function HeroBanner({ tracks, onBrowseAll, onPlayTrack, currentTrack, isPlaying }: {
-  tracks: HomeTrack[]; onBrowseAll: () => void;
-  onPlayTrack: (t: HomeTrack, q: HomeTrack[]) => void;
-  currentTrack: Track | null; isPlaying: boolean;
+function formatDuration(sec?: number): string {
+  const s = Math.max(0, Math.floor(sec || 0));
+  if (!s) return '';
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+function getCleanDisplayTitle(raw: string, artist?: string): string {
+  const core = extractCoreSongTitle(raw, artist);
+  return (core && core.length >= 2 ? core : raw || 'Untitled').trim();
+}
+
+function listenEventToCleanTrack(e: ListenEvent): Track | null {
+  const rawTitle = String(e.title || '').trim();
+  if (!rawTitle || LONG_MIX_RE.test(rawTitle)) return null;
+  const dur = Number(e.duration) || 0;
+  if (dur > 720) return null; // drop 78-minute playlists & compilations
+  const cleanArtist = cleanArtistName(e.artist || '');
+  return {
+    id: e.trackId,
+    title: getCleanDisplayTitle(rawTitle, cleanArtist),
+    artist: cleanArtist || 'Unknown Artist',
+    album: 'Recent Play',
+    duration: dur || 210,
+    url: e.youtubeId ? `https://www.youtube.com/watch?v=${e.youtubeId}` : '',
+    coverUrl:
+      e.coverUrl ||
+      (e.youtubeId ? `https://img.youtube.com/vi/${e.youtubeId}/hqdefault.jpg` : FALLBACK_COVER),
+    genre: e.genre || 'Music',
+    isYoutube: !!e.youtubeId,
+    youtubeId: e.youtubeId,
+  };
+}
+
+function mapHomeItemToTrack(ht: any): Track | null {
+  if (!ht?.title) return null;
+  const rawTitle = String(ht.title || '').trim();
+  const dur = Number(ht.duration) || 0;
+  const artist = cleanArtistName(ht.artist || ht.channelTitle || '');
+  return {
+    id: ht.id || `yt-${ht.youtubeId}`,
+    title: getCleanDisplayTitle(rawTitle, artist),
+    artist: artist || 'PlayMe Music',
+    album: ht.album || 'PlayMe Music',
+    duration: dur || 210,
+    url: ht.url || (ht.youtubeId ? `https://www.youtube.com/watch?v=${ht.youtubeId}` : ''),
+    coverUrl:
+      ht.coverUrl ||
+      (ht.youtubeId ? `https://img.youtube.com/vi/${ht.youtubeId}/hqdefault.jpg` : FALLBACK_COVER),
+    genre: ht.genre || 'Music',
+    isYoutube: ht.isYoutube ?? true,
+    youtubeId: ht.youtubeId,
+    needsYoutubeResolve: ht.needsYoutubeResolve,
+  } as Track;
+}
+
+// ─── Reusable Horizontal Square/Wide Shelf ────────────────────────────────────
+function Shelf({
+  title,
+  subtitle,
+  tracks,
+  variant = 'square',
+  currentTrackId,
+  isPlaying,
+  resolvingId,
+  favoriteIds,
+  onPlay,
+  onToggleFavorite,
+  onSeeMore,
+}: {
+  title: string;
+  subtitle?: string;
+  tracks: Track[];
+  variant?: 'square' | 'wide';
+  currentTrackId?: string;
+  isPlaying: boolean;
+  resolvingId: string | null;
+  favoriteIds: string[];
+  onPlay: (t: Track, list: Track[]) => void;
+  onToggleFavorite: (t: Track) => void;
+  onSeeMore?: () => void;
 }) {
-  const [heroIndex, setHeroIndex] = useState(0);
-  const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  if (tracks.length === 0) return null;
 
-  useEffect(() => {
-    if (!tracks.length) return;
-    intervalRef.current = setInterval(() => setHeroIndex(p => (p + 1) % Math.min(tracks.length, 5)), 8000);
-    return () => { if (intervalRef.current) clearInterval(intervalRef.current); };
-  }, [tracks.length]);
-
-  if (!tracks.length) return null;
-  const hero = tracks[heroIndex];
+  const scroll = (dir: -1 | 1) => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    el.scrollBy({ left: dir * Math.max(300, el.clientWidth * 0.72), behavior: 'smooth' });
+  };
 
   return (
-    <section className="flex flex-col">
-      {/* Cinematic trending banner — single hero */}
-      <div className="relative overflow-hidden cursor-pointer group" style={{ height: 'clamp(260px, 32vw, 420px)' }}
-        onClick={() => onPlayTrack(hero, tracks)}>
-        <div key={heroIndex} className="absolute inset-0 bg-cover bg-center transition-all duration-1000" style={{ backgroundImage: `url(${hero.coverUrl})` }} />
-        <div className="absolute inset-0 bg-gradient-to-r from-black/90 via-black/55 to-transparent z-10" />
-        <div className="absolute inset-0 bg-gradient-to-t from-black via-transparent to-black/20 z-10" />
-
-        <div className="absolute inset-0 z-20 flex items-end px-6 md:px-10 pb-8 md:pb-12">
-          <div className="flex items-end justify-between w-full">
-            <div className="flex flex-col gap-2 max-w-[60%] md:max-w-[48%]">
-              <div className="flex items-center gap-2">
-                <span className="bg-[#1ed760]/15 text-[#1ed760] border border-[#1ed760]/25 text-[9px] font-bold uppercase tracking-widest px-2.5 py-1 rounded-full flex items-center gap-1.5">
-                  <Flame size={9} className="animate-pulse" /> Trending #{heroIndex + 1}
-                </span>
-                {hero.views && <span className="bg-white/10 backdrop-blur-sm text-white/60 text-[9px] font-mono px-2 py-1 rounded-full">{formatViews(hero.views)} views</span>}
-              </div>
-              <h2 className="text-white font-black text-2xl md:text-4xl tracking-tight leading-tight drop-shadow-2xl line-clamp-2">{hero.title}</h2>
-              <p className="text-white/55 text-sm font-medium truncate">{hero.channelTitle || hero.artist}</p>
-              <div className="flex items-center gap-3 mt-2">
-                <button onClick={(e) => { e.stopPropagation(); onPlayTrack(hero, tracks); }}
-                  className="flex items-center gap-2 bg-white text-black font-bold text-sm px-6 py-2.5 rounded-full hover:bg-white/90 active:scale-95 transition-all shadow-[0_4px_20px_rgba(255,255,255,0.25)] cursor-pointer">
-                  {currentTrack?.id === hero.id && isPlaying ? <><Pause size={15} fill="black" /> Pause</> : <><Play size={15} fill="black" className="ml-0.5" /> Play</>}
-                </button>
-                <button onClick={(e) => { e.stopPropagation(); onBrowseAll(); }}
-                  className="flex items-center gap-2 bg-white/10 hover:bg-white/20 backdrop-blur-md text-white font-semibold text-sm px-5 py-2.5 rounded-full border border-white/15 cursor-pointer transition-all">
-                  Browse All
-                </button>
-              </div>
-            </div>
-            {/* Side track list - desktop */}
-            <div className="hidden md:flex flex-col gap-2">
-              {tracks.slice(0, 5).map((t, i) => (
-                <button key={t.id} onClick={(e) => { e.stopPropagation(); setHeroIndex(i); }}
-                  className={`flex items-center gap-2.5 px-3 py-2 rounded-xl border transition-all cursor-pointer max-w-[210px] w-full
-                    ${i === heroIndex ? 'bg-white/12 border-white/25 backdrop-blur-md' : 'bg-black/30 border-white/5 hover:bg-white/8 hover:border-white/10 backdrop-blur-sm'}`}>
-                  <img src={t.coverUrl} alt={t.title} className="w-8 h-8 rounded-md object-cover shrink-0" />
-                  <div className="min-w-0 text-left">
-                    <p className="text-[11px] font-semibold text-white truncate">{t.title}</p>
-                    <p className="text-[9px] text-white/40 truncate">{t.artist}</p>
-                  </div>
-                </button>
-              ))}
-            </div>
-          </div>
+    <section className="space-y-3">
+      <div className="flex items-end justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <h3 className="text-lg md:text-[21px] font-extrabold text-white tracking-tight truncate">
+            {title}
+          </h3>
+          {subtitle && (
+            <p className="text-[10.5px] text-white/45 uppercase tracking-[0.12em] font-semibold mt-0.5 line-clamp-1">
+              {subtitle}
+            </p>
+          )}
         </div>
-        {/* Mobile dots */}
-        <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-30 flex gap-1.5 md:hidden">
-          {tracks.slice(0, 5).map((_, i) => (
-            <button key={i} onClick={(e) => { e.stopPropagation(); setHeroIndex(i); }}
-              className={`rounded-full transition-all cursor-pointer ${i === heroIndex ? 'w-5 h-1.5 bg-[#1ed760]' : 'w-1.5 h-1.5 bg-white/30'}`} />
-          ))}
-        </div>
-      </div>
-    </section>
-  );
-}
-
-/** 🤖 AI Personalization Banner */
-function PersonalizationBanner({ topArtist, sectionOrder }: { topArtist: string | null; sectionOrder: string[] }) {
-  if (!topArtist) return null;
-  return (
-    <div className="flex items-center gap-3 px-4 py-3 rounded-xl bg-[#1ed760]/5 border border-[#1ed760]/15">
-      <div className="w-8 h-8 rounded-full bg-[#1ed760]/15 flex items-center justify-center shrink-0">
-        <Sparkles size={14} className="text-[#1ed760]" />
-      </div>
-      <div className="flex-1 min-w-0">
-        <p className="text-[12px] font-bold text-white">Personalized for you based on your listening</p>
-        <p className="text-[10px] text-white/40 mt-0.5">Top artist: <span className="text-[#1ed760] font-semibold">{topArtist}</span> · Sections auto-reorder as you listen more</p>
-      </div>
-      <Sparkles size={16} className="text-[#1ed760]/40 shrink-0" />
-    </div>
-  );
-}
-
-/** Music by Genre — tag cloud */
-function GenreTagCloud({ onBrowseAll }: { onBrowseAll: () => void }) {
-  return (
-    <section id="rail-genre-tags" className="flex flex-col gap-4">
-      <div className="flex items-center justify-between">
-        <div>
-          <h3 className="text-[18px] md:text-[20px] font-bold text-white tracking-tight">Music by Genre</h3>
-          <p className="text-[10px] text-white/35 font-mono uppercase tracking-widest mt-0.5">{GENRE_TAGS.length} GENRES • BROWSE BY MOOD</p>
-        </div>
-        <button onClick={onBrowseAll} className="text-[11px] font-bold text-white/50 hover:text-white uppercase tracking-widest border border-white/10 hover:border-white/25 px-3 py-1.5 rounded-full transition-all cursor-pointer">
-          See More
-        </button>
-      </div>
-      <div className="flex flex-wrap gap-2">
-        {GENRE_TAGS.map(genre => (
-          <button key={genre} onClick={onBrowseAll}
-            className="flex items-center gap-1.5 px-4 py-2 rounded-full bg-white/[0.06] hover:bg-white/[0.10] border border-white/10 hover:border-white/20 text-white/75 hover:text-white text-[12px] font-medium transition-all cursor-pointer active:scale-95">
-            {genre}
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => scroll(-1)}
+            className="hidden sm:flex w-7 h-7 rounded-full text-white/50 hover:text-white hover:bg-white/10 items-center justify-center transition-colors cursor-pointer"
+            aria-label="Scroll left"
+          >
+            <ChevronLeft size={17} />
           </button>
-        ))}
+          <button
+            type="button"
+            onClick={() => scroll(1)}
+            className="hidden sm:flex w-7 h-7 rounded-full text-white/50 hover:text-white hover:bg-white/10 items-center justify-center transition-colors cursor-pointer"
+            aria-label="Scroll right"
+          >
+            <ChevronRight size={17} />
+          </button>
+          {onSeeMore && (
+            <button
+              type="button"
+              onClick={onSeeMore}
+              className="px-3 py-1 rounded-full bg-white/[0.08] hover:bg-white/[0.16] text-[10px] font-bold uppercase tracking-wider text-white/85 cursor-pointer transition-colors whitespace-nowrap"
+            >
+              See All
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div
+        ref={scrollerRef}
+        className="flex gap-4 overflow-x-auto scrollbar-none pb-1 snap-x snap-mandatory"
+      >
+        {tracks.map((track) => {
+          const active = currentTrackId === track.id;
+          const liked = favoriteIds.includes(track.id);
+          const resolving = resolvingId === track.id;
+          return (
+            <div
+              key={track.id}
+              onClick={() => onPlay(track, tracks)}
+              className={`${
+                variant === 'wide' ? 'w-56 md:w-64' : 'w-36 md:w-44'
+              } shrink-0 snap-start cursor-pointer group`}
+            >
+              <div
+                className={`relative ${
+                  variant === 'wide' ? 'aspect-video' : 'aspect-square'
+                } w-full rounded-[10px] overflow-hidden bg-white/[0.04] shadow-lg`}
+              >
+                <img
+                  src={track.coverUrl || FALLBACK_COVER}
+                  alt={track.title}
+                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                  referrerPolicy="no-referrer"
+                  onError={(e) => {
+                    const img = e.currentTarget;
+                    if (img.dataset.fallback) return;
+                    img.dataset.fallback = '1';
+                    img.src = FALLBACK_COVER;
+                  }}
+                />
+                <div
+                  className={`absolute inset-0 bg-black/45 flex items-center justify-center gap-2 transition-opacity duration-200 ${
+                    resolving || active ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onToggleFavorite(track);
+                    }}
+                    className={`w-8 h-8 rounded-full bg-black/55 backdrop-blur-md flex items-center justify-center hover:scale-110 transition-transform cursor-pointer ${
+                      liked ? 'text-pink-400' : 'text-white/85'
+                    }`}
+                    aria-label={liked ? 'Remove from liked' : 'Like'}
+                  >
+                    <Heart size={14} className={liked ? 'fill-pink-500' : ''} />
+                  </button>
+                  <div className="w-10 h-10 rounded-full bg-white text-black flex items-center justify-center shadow-xl hover:scale-105 transition-transform">
+                    {resolving ? (
+                      <Loader2 size={16} className="animate-spin" />
+                    ) : active && isPlaying ? (
+                      <Pause size={16} className="fill-current" />
+                    ) : (
+                      <Play size={16} className="fill-current ml-0.5" />
+                    )}
+                  </div>
+                  <div onClick={(e) => e.stopPropagation()} className="w-8 h-8 rounded-full bg-black/55 backdrop-blur-md flex items-center justify-center">
+                    <SongActionsMenu track={track} />
+                  </div>
+                </div>
+              </div>
+              <p className={`text-[13px] font-bold mt-2.5 truncate ${active ? 'text-pink-400' : 'text-white'}`}>
+                {track.title}
+              </p>
+              <p className="text-[11px] text-white/50 truncate mt-0.5">
+                {track.artist}
+              </p>
+            </div>
+          );
+        })}
       </div>
     </section>
   );
 }
 
-/** Most Loved Artists — circles from user's listening history */
-function MostLovedArtistsSection({ onBrowseAll, recentTracks }: { onBrowseAll: () => void; recentTracks: RailTrack[] }) {
-  const topArtists = getTopArtists(10);
-  if (topArtists.length === 0 && recentTracks.length === 0) return null;
+// ─── Main Dashboard ───────────────────────────────────────────────────────────
+export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
+  onBrowseAll,
+  onSelectCategory,
+  onOpenPodcasts,
+}) => {
+  const { user } = useAuth();
+  const {
+    playTrack,
+    currentTrack,
+    isPlaying,
+    togglePlay,
+    favoriteIds,
+    favoriteTracks,
+    toggleFavorite,
+  } = useAudioPlayer();
 
-  // Build artist cards from top artists + fallback to recent track thumbnails
-  const artistCards: RailTrack[] = topArtists.length > 0
-    ? topArtists.map((a, i) => ({
-        id: `artist-${i}`,
-        title: a.artist,
-        artist: a.artist,
-        genreLabel: a.artist,
-        duration: 0,
-        url: recentTracks.find(t => t.artist?.toLowerCase() === a.artist.toLowerCase())?.url || '',
-        coverUrl: a.coverUrl || recentTracks.find(t => t.artist?.toLowerCase().includes(a.artist.toLowerCase().split(' ')[0]))?.coverUrl ||
-          `https://images.unsplash.com/photo-1493225457124-a3eb161ffa5f?w=200&auto=format&fit=crop&q=80`,
-        genre: 'Artist',
-        isYoutube: true,
-        youtubeId: '',
-      }))
-    : recentTracks.slice(0, 8).map(t => ({
-        ...t,
-        genreLabel: t.artist,
-      }));
+  const [selectedMood, setSelectedMood] = useState<string>('all');
+  const [preferredLanguages, setPreferredLanguages] = useState<string[]>([]);
+  const [personalized, setPersonalized] = useState<PersonalizedPayload | null>(null);
+  const [homeCache, setHomeCache] = useState<any>(null);
+  const [isLoadingPersonal, setIsLoadingPersonal] = useState(true);
+  const [resolvingId, setResolvingId] = useState<string | null>(null);
+  const [refreshTick, setRefreshTick] = useState(0);
+  const [openedCategory, setOpenedCategory] = useState<DiscoverCategoryItem | null>(null);
+  const topAnchorRef = useRef<HTMLDivElement>(null);
 
-  return (
-    <HomeRail
-      id="rail-most-loved-artists"
-      title="Most Loved Artists"
-      subtitle={`${artistCards.length} ARTISTS • FROM YOUR LISTENING HISTORY`}
-      tracks={artistCards}
-      cardStyle="artist"
-      onSeeMore={onBrowseAll}
-      badge="YOU"
-    />
-  );
-}
-
-// ─── Main Component ───────────────────────────────────────────────────────────
-export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({ onBrowseAll, onClose }) => {
-  const { playTrack, currentTrack, isPlaying, togglePlay, allTracks } = useAudioPlayer();
-
-  const [homeData, setHomeData] = useState<HomeData | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [continueListening, setContinueListening] = useState<RailTrack[]>([]);
-  const [frequentPlays, setFrequentPlays] = useState<RailTrack[]>([]);
-  const [topArtistName, setTopArtistName] = useState<string | null>(null);
-
-  const fetchHomeData = useCallback(async () => {
-    try { setIsLoading(true); setError(null);
-      const res = await fetch('/api/home');
-      if (!res.ok) throw new Error(`Failed to load home data (${res.status})`);
-      setHomeData(await res.json());
-    } catch (e: any) { setError(e.message || 'Failed to load home data'); }
-    finally { setIsLoading(false); }
-  }, []);
-
-  useEffect(() => { fetchHomeData(); }, [fetchHomeData]);
-
+  // Load user's preferred languages saved in PlayMe Discover (defaults empty -> backend handles gracefully)
   useEffect(() => {
-    const recentEvents = getRecentTracks(12);
-    setContinueListening(recentEvents.map(listenEventToRailTrack));
-    setFrequentPlays(getFrequentTracks(2, 12).map(listenEventToRailTrack));
-    const top = getTopArtists(1);
-    setTopArtistName(top.length > 0 ? top[0].artist : null);
+    let active = true;
+    const token = localStorage.getItem('playme_auth_token');
+    if (token) {
+      fetch('/api/discover/preferences', {
+        headers: { Authorization: `Bearer ${token}` },
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (active && Array.isArray(d?.preferredLanguages)) {
+            setPreferredLanguages(d.preferredLanguages);
+          }
+        })
+        .catch(() => {});
+    } else {
+      try {
+        const raw = localStorage.getItem('playme_discover_languages');
+        if (raw) setPreferredLanguages(JSON.parse(raw));
+      } catch {}
+    }
+    return () => {
+      active = false;
+    };
+  }, [user?.id]);
+
+  // Load cached home data for Eternal Classics widescreen shelf
+  useEffect(() => {
+    fetch('/api/home')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => setHomeCache(d))
+      .catch(() => {});
   }, []);
 
-  const handlePlayTrack = useCallback((track: HomeTrack, queue: HomeTrack[]) => {
-    const t = homeTrackToTrack(track);
-    if (currentTrack?.id === t.id) { togglePlay(); return; }
-    playTrack(t, queue.map(homeTrackToTrack));
-  }, [currentTrack, playTrack, togglePlay]);
+  // Build real artist seeds from listening history + favorites (strictly skipping labels/uploaders)
+  const realArtistSeeds = useMemo(() => {
+    const counts = new Map<string, number>();
+    const add = (raw?: string, weight = 1) => {
+      const cleaned = cleanArtistName(raw || '');
+      if (!cleaned || cleaned.length < 2 || isLabelChannel(cleaned)) return;
+      counts.set(cleaned, (counts.get(cleaned) || 0) + weight);
+    };
+    for (const a of getTopArtists(16)) add(a.artist, Math.max(1, a.score));
+    for (const t of favoriteTracks || []) add(t.artist, 3);
+    for (const e of getRecentTracks(15)) add(e.artist, 2);
+    return Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .map(([name]) => name)
+      .slice(0, 12);
+  }, [favoriteTracks, refreshTick]);
 
-  // ── Derived data ─────────────────────────────────────────────────────────
-  const trending = homeData?.trending?.tracks || [];
-  const songsForYou = (homeData?.songsForYou?.tracks || trending).map(homeTrackToRailTrack);
-  const popularPlaylists = (homeData?.popularPlaylists?.tracks || []).map(homeTrackToRailTrack);
-  const topCharts = (homeData?.topCharts?.tracks || []).map(homeTrackToRailTrack);
-  const recentlyReleased = (homeData?.recentlyReleased?.tracks || []).map(homeTrackToRailTrack);
-  const recommended = (homeData?.recommended?.tracks || []).map(homeTrackToRailTrack);
-  const livePerformances = (homeData?.livePerformances?.tracks || []).map(homeTrackToRailTrack);
+  // Fetch true AI-personalized shelves from backend
+  useEffect(() => {
+    let cancelled = false;
+    setIsLoadingPersonal(true);
+    fetch('/api/home/personalized', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        topArtists: realArtistSeeds,
+        preferredLanguages,
+        mood: selectedMood,
+      }),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!cancelled && d) setPersonalized(d);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setIsLoadingPersonal(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedMood, preferredLanguages.join(','), realArtistSeeds.join(','), refreshTick]);
 
-  // Ultra HD Playlists (genre-overlay)
-  const ULTRA_HD_GENRES = ['Romance', 'Bollywood', 'Lo-Fi', 'I-Pop', 'Workout', 'Drive', 'Feel Good', 'Chill'];
-  const ultraHdRail = (homeData?.ultraHdPlaylists?.tracks || homeData?.popularPlaylists?.tracks || [])
-    .map((t, i): RailTrack => ({ ...homeTrackToRailTrack(t), genreLabel: ULTRA_HD_GENRES[i % ULTRA_HD_GENRES.length] }));
+  // Clean, deduplicated recent & frequent tracks (no 78-min playlists, no duplicate Lily!)
+  const jumpBackIn = useMemo(() => {
+    const freq = getFrequentTracks(2, 16)
+      .map(listenEventToCleanTrack)
+      .filter(Boolean) as Track[];
+    const recent = getRecentTracks(16)
+      .map(listenEventToCleanTrack)
+      .filter(Boolean) as Track[];
+    return dedupeTracks([...recent, ...freq]).slice(0, 12);
+  }, [refreshTick, currentTrack?.id]);
 
-  // Trending Playlists (genre-overlay)
-  const TRENDING_PL_GENRES = ['Feel Good Hindi', 'Feel Good Punjabi', 'Party', 'Bollywood Soul', 'Love Songs', 'Dance Party', 'Long Drive', 'Workout'];
-  const trendingPlaylistsRail = (homeData?.trendingPlaylists?.tracks || homeData?.recommended?.tracks || [])
-    .map((t, i): RailTrack => ({ ...homeTrackToRailTrack(t), genreLabel: TRENDING_PL_GENRES[i % TRENDING_PL_GENRES.length] }));
+  // Play handler with transparent Deezer -> YouTube resolution
+  const handlePlay = useCallback(
+    async (track: Track, list: Track[]) => {
+      if (currentTrack?.id === track.id) {
+        togglePlay();
+        return;
+      }
+      if (track.youtubeId || !(track as any).needsYoutubeResolve) {
+        playTrack(track, list);
+        return;
+      }
+      setResolvingId(track.id);
+      try {
+        const resolved = await resolvePlayableTrack(track);
+        playTrack(
+          resolved,
+          list.map((item) => (item.id === track.id ? resolved : item))
+        );
+      } catch (err) {
+        console.warn('[Home] Could not resolve track:', err);
+      } finally {
+        setResolvingId(null);
+      }
+    },
+    [currentTrack?.id, playTrack, togglePlay]
+  );
 
-  const albumsForYou = (homeData?.albumsForYou?.tracks || topCharts).map(t => typeof t === 'object' && 'id' in t ? t : homeTrackToRailTrack(t as HomeTrack));
-  const popularContent = (homeData?.popularContent?.tracks || []).map(homeTrackToRailTrack);
-  const basedOnRecentsRail = (homeData?.basedOnRecents?.tracks || []).map(homeTrackToRailTrack);
+  const handleToggleFav = useCallback(
+    (track: Track) => {
+      toggleFavorite(track.id, track);
+    },
+    [toggleFavorite]
+  );
 
-  // NEW sections
-  // Stay Upbeat (genre-overlay)
-  const UPBEAT_GENRES = ['Feel Good Bollywood Retro', 'Punjabi Remixes', 'Katta Flow', 'Punjabi Dance Party', 'Bollywood Dance Party', 'Punjab Junction', 'Soundcheck: Telugu', 'I-Pop Party'];
-  const stayUpbeatRail = (homeData?.stayUpbeat?.tracks || homeData?.popularPlaylists?.tracks || [])
-    .map((t, i): RailTrack => ({ ...homeTrackToRailTrack(t), genreLabel: UPBEAT_GENRES[i % UPBEAT_GENRES.length] }));
+  const openArtist = (name: string) => {
+    window.dispatchEvent(new CustomEvent('playme-open-artist-drawer', { detail: { artistName: name } }));
+  };
 
-  const newReleasesForYou = (homeData?.newReleasesForYou?.tracks || homeData?.recentlyReleased?.tracks || []).map(homeTrackToRailTrack);
+  // Deduplicated shelf assignments (zero repeats between Hero, Quick Picks, Made For You, Because You Played)
+  const heroPick = personalized?.heroPick || null;
+  const heroUpNext = personalized?.heroUpNext || [];
+  const quickPicks = useMemo(() => {
+    const pool = [...(personalized?.madeForYou || []), ...(personalized?.trendingForYou || [])];
+    return dedupeTracks(pool, heroPick ? [heroPick, ...heroUpNext] : []).slice(0, 8);
+  }, [personalized, heroPick, heroUpNext]);
 
-  // Hot Playlists (genre-overlay)
-  const HOT_PLAYLIST_LABELS = ['Fresh Hindi', 'Black Cat Energy', 'Top Tucker', 'Aahe!', 'Fully Tolly', 'Kannada Hits', 'Lo-fi Malayalam', 'Marathi Hits'];
-  const hotPlaylistsRail = (homeData?.hotPlaylists?.tracks || homeData?.trendingPlaylists?.tracks || homeData?.trending?.tracks || [])
-    .map((t, i): RailTrack => ({ ...homeTrackToRailTrack(t), genreLabel: HOT_PLAYLIST_LABELS[i % HOT_PLAYLIST_LABELS.length] }));
+  const madeForYou = useMemo(() => {
+    return dedupeTracks(personalized?.madeForYou || [], [
+      ...(heroPick ? [heroPick, ...heroUpNext] : []),
+      ...quickPicks.slice(0, 4),
+    ]).slice(0, 12);
+  }, [personalized, heroPick, heroUpNext, quickPicks]);
 
-  const communityPlaylists = (homeData?.communityPlaylists?.tracks || homeData?.popularPlaylists?.tracks || []).map(homeTrackToRailTrack);
-
-  // Soul Soothers (genre-overlay)
-  const SOUL_LABELS = ['100 Greatest Sufi', 'Rainy Day Jams', 'Bollywood Chill', 'Bollywood Soul Soothers', 'Best of Bollywood Sufi', 'Mollywood Premam', 'Lo-Fi Hindi', 'Rain Check: I-Pop'];
-  const soulSoothersRail = (homeData?.soulSoothers?.tracks || homeData?.recommended?.tracks || [])
-    .map((t, i): RailTrack => ({ ...homeTrackToRailTrack(t), genreLabel: SOUL_LABELS[i % SOUL_LABELS.length] }));
-
-  const decades90sRail = (homeData?.decades90s?.tracks || []).map(homeTrackToRailTrack);
-
-  // Stay Indie (genre-overlay)
-  const INDIE_LABELS = ['Best of Coke Studio', 'Ultimate Love Songs', 'Heartbroken Indie', 'Made in Indie', 'Tamil Pop', 'Gethu Flow', 'Breakthrough India', 'Telugu Pop'];
-  const stayIndieRail = (homeData?.stayIndie?.tracks || [])
-    .map((t, i): RailTrack => ({ ...homeTrackToRailTrack(t), genreLabel: INDIE_LABELS[i % INDIE_LABELS.length] }));
-
-  const onTheRoadRail = (homeData?.onTheRoad?.tracks || []).map(homeTrackToRailTrack);
-
-  // Artist Spotlight — top played artist's tracks from all data
-  const artistSpotlightTracks = useMemo(() => {
-    if (!topArtistName || !homeData) return [];
-    const allTracks = [
-      ...(homeData.trending?.tracks || []),
-      ...(homeData.songsForYou?.tracks || []),
-      ...(homeData.topCharts?.tracks || []),
-      ...(homeData.recommended?.tracks || []),
-      ...(homeData.stayUpbeat?.tracks || []),
-    ];
-    const filtered = allTracks.filter(t =>
-      (t.artist || t.channelTitle || '').toLowerCase().includes(topArtistName.split(' ')[0].toLowerCase())
-    );
-    return filtered.length >= 3 ? filtered.map(homeTrackToRailTrack) : [];
-  }, [homeData, topArtistName]);
+  const becauseYouPlayed = personalized?.becauseYouPlayed || [];
+  const trendingForYou = personalized?.trendingForYou || [];
+  const topArtists = personalized?.topArtists || [];
 
   const lyricTracks = useMemo(() => {
-    // 1. Gather all tracks from homeData
-    const allHomeTracks: any[] = [
-      ...(homeData?.trending?.tracks || []),
-      ...(homeData?.songsForYou?.tracks || []),
-      ...(homeData?.popularPlaylists?.tracks || []),
-      ...(homeData?.topCharts?.tracks || []),
-      ...(homeData?.recentlyReleased?.tracks || []),
-      ...(homeData?.recommended?.tracks || []),
-      ...(homeData?.stayUpbeat?.tracks || []),
-      ...(homeData?.newReleasesForYou?.tracks || []),
-      ...(homeData?.hotPlaylists?.tracks || []),
-      ...(homeData?.communityPlaylists?.tracks || []),
-      ...(homeData?.soulSoothers?.tracks || []),
-      ...(homeData?.decades90s?.tracks || []),
-      ...(homeData?.stayIndie?.tracks || []),
-      ...(homeData?.onTheRoad?.tracks || []),
-      ...(homeData?.stationsForYou?.tracks || []),
-    ];
+    return dedupeTracks(
+      (TOP_LYRIC_TRACKS || []).map((t) => ({
+        ...t,
+        title: getCleanDisplayTitle(t.title, t.artist),
+        artist: cleanArtistName(t.artist),
+      }))
+    ).slice(0, 12);
+  }, []);
 
-    // 2. Filter homeData tracks that specifically have the hasLyrics flag from the backend
-    let withLyrics = allHomeTracks.filter(t => t.hasLyrics === true).map(t => typeof t === 'object' && 'id' in t ? t : homeTrackToRailTrack(t as HomeTrack));
+  const classics = useMemo(() => {
+    const raw = (homeCache?.decades90s?.tracks || homeCache?.soulSoothers?.tracks || [])
+      .map(mapHomeItemToTrack)
+      .filter(Boolean) as Track[];
+    return dedupeTracks(raw).slice(0, 10);
+  }, [homeCache]);
 
-    // 3. To ensure we always have 20-30 tracks as requested, pad with the top 30 global lyric tracks
-    if (withLyrics.length < 30) {
-      const padding = TOP_LYRIC_TRACKS
-        .filter(t => !withLyrics.find(w => w.id === t.id || w.youtubeId === t.youtubeId))
-        .slice(0, 30 - withLyrics.length)
-        .map(t => typeof t === 'object' && 'id' in t ? t : homeTrackToRailTrack(t as any))
-        .map((t: any) => ({ ...t, hasLyrics: true }));
-      withLyrics = [...withLyrics, ...padding as any[]];
-    }
+  const moodGenreCards = useMemo(() => {
+    return [...MOOD_CATEGORIES.slice(0, 6), ...GENRE_CATEGORIES.slice(0, 6)];
+  }, []);
 
-    // 4. Deduplicate by ID
-    return Array.from(new Map(withLyrics.map(t => [t.id, t])).values());
-  }, [allTracks, homeData]);
+  const userFirstName = (user?.displayName || '').trim().split(/\s+/)[0];
+  const greetingText = personalized?.greeting || 'Welcome back';
 
-  // Stations for You (station style with labels)
-  const STATION_LABELS = ['Desi Vibes Radio', 'baelist Radio', 'Bollywood Romance', 'Kishore Kumar', '2010s Bollywood', 'Bollywood Party', 'Top Punjabi', '90s Indian Pop'];
-  const stationsForYouRail = (homeData?.stationsForYou?.tracks || homeData?.recommended?.tracks || [])
-    .map((t, i): RailTrack => ({ ...homeTrackToRailTrack(t), genreLabel: STATION_LABELS[i % STATION_LABELS.length] }));
-
-  // Trending songs (compact 4-col)
-  const trendingSongsRail = [...trending, ...(homeData?.topCharts?.tracks || [])].slice(0, 16).map(homeTrackToRailTrack);
-
-  // Made For You
-  const mfyCandidates = [...trending, ...(homeData?.songsForYou?.tracks || []), ...(homeData?.topCharts?.tracks || []), ...(homeData?.recommended?.tracks || [])];
-  const madeForYou = getMadeForYou(mfyCandidates, 12).map(homeTrackToRailTrack);
-
-  // Time of day
-  const timeSection = getTimeSectionLabel();
-
-  // 🤖 AI section ordering for new sections
-  const newSectionOrder = getPersonalizedNewSectionOrder();
-
-  // ── Loading / Error states ─────────────────────────────────────────────────
-  if (isLoading && !homeData) {
+  // Open Mood/Genre results directly right inside Home — NO redirect to "PlayMe Discover"!
+  if (openedCategory) {
     return (
-      <div className="flex flex-col items-center justify-center min-h-[500px] gap-4">
-        <Loader2 className="w-8 h-8 text-[#1ed760] animate-spin" />
-        <p className="text-[11px] text-white/40 font-mono uppercase tracking-widest">Building your personalized dashboard...</p>
+      <div ref={topAnchorRef} className="w-full px-0.5">
+        <DiscoverCategoryPage
+          category={openedCategory}
+          preferredLanguages={preferredLanguages}
+          topArtists={realArtistSeeds}
+          backLabel="Home"
+          onBack={() => {
+            setOpenedCategory(null);
+            requestAnimationFrame(() => {
+              topAnchorRef.current?.scrollIntoView({ behavior: 'auto', block: 'start' });
+            });
+          }}
+        />
       </div>
     );
   }
 
-  if (error && !homeData) {
-    return (
-      <div className="flex flex-col items-center justify-center min-h-[400px] gap-4">
-        <p className="text-sm text-red-400">{error}</p>
-        <button onClick={fetchHomeData} className="flex items-center gap-2 px-4 py-2 bg-white/10 hover:bg-white/15 rounded-full text-white text-sm cursor-pointer">
-          <RefreshCw size={14} /> Retry
-        </button>
-      </div>
-    );
-  }
-
-  // ── Render all new sections in AI-personalized order ──────────────────────
-  const newSectionComponents: Record<string, React.ReactNode> = {
-    stayUpbeat: stayUpbeatRail.length > 0 && (
-      <HomeRail key="stayUpbeat" id="rail-stay-upbeat" title="Stay Upbeat" subtitle="DANCE & PARTY PICKS FOR YOU" tracks={stayUpbeatRail.slice(0, 10)} cardStyle="genre-overlay" onSeeMore={onBrowseAll} />
-    ),
-    newReleasesForYou: newReleasesForYou.length > 0 && (
-      <HomeRail key="newReleasesForYou" id="rail-new-releases" title="New Releases for You" subtitle="FRESH DROPS • POWERED BY YOUTUBE" tracks={newReleasesForYou} cardStyle="large" badge="NEW" onSeeMore={onBrowseAll} />
-    ),
-    hotPlaylists: hotPlaylistsRail.length > 0 && (
-      <HomeRail key="hotPlaylists" id="rail-hot-playlists" title="Hot Playlists" subtitle="TRENDING RIGHT NOW" tracks={hotPlaylistsRail.slice(0, 10)} cardStyle="genre-overlay" onSeeMore={onBrowseAll} />
-    ),
-    communityPlaylists: communityPlaylists.length > 0 && (
-      <HomeRail key="communityPlaylists" id="rail-community-playlists" title="Community Playlists" subtitle="LISTENER PLAYLISTS FOR YOU" tracks={communityPlaylists} cardStyle="large" onSeeMore={onBrowseAll} />
-    ),
-    soulSoothers: soulSoothersRail.length > 0 && (
-      <HomeRail key="soulSoothers" id="rail-soul-soothers" title="Soul Soothers" subtitle="SUFI • CHILL • DEVOTIONAL" tracks={soulSoothersRail.slice(0, 10)} cardStyle="genre-overlay" onSeeMore={onBrowseAll} />
-    ),
-    decades90s: decades90sRail.length > 0 && (
-      <HomeRail key="decades90s" id="rail-decades" title="90s & 2000s" subtitle="NOSTALGIC CLASSICS • REDISCOVER" tracks={decades90sRail} cardStyle="large" onSeeMore={onBrowseAll} />
-    ),
-    stayIndie: stayIndieRail.length > 0 && (
-      <HomeRail key="stayIndie" id="rail-stay-indie" title="Stay Indie" subtitle="INDEPENDENT MUSIC • COKE STUDIO" tracks={stayIndieRail.slice(0, 10)} cardStyle="genre-overlay" onSeeMore={onBrowseAll} />
-    ),
-    onTheRoad: onTheRoadRail.length > 0 && (
-      <HomeRail key="onTheRoad" id="rail-on-the-road" title="On the Road" subtitle="BEST MUSIC FOR LONG DRIVES" tracks={onTheRoadRail} cardStyle="wide" onSeeMore={onBrowseAll} />
-    ),
-  };
-
-  // ── Render ─────────────────────────────────────────────────────────────────
   return (
-    <div id="home-dashboard" className="flex flex-col gap-0 pb-28" onClick={(e) => { if (e.target === e.currentTarget) onClose?.(); }}>
+    <div ref={topAnchorRef} className="w-full space-y-10 pb-32 text-white">
+      {/* 1. Greeting + Mood Filter Bar */}
+      <header className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+        <div>
+          <h1 className="text-2xl md:text-4xl font-black tracking-tight text-white">
+            {userFirstName ? `${greetingText}, ${userFirstName}` : greetingText}
+          </h1>
+        </div>
 
-      {/* ═══════════════════════ HERO BANNERS ═══════════════════════ */}
-      <HeroBanner tracks={trending} onBrowseAll={onBrowseAll} onPlayTrack={handlePlayTrack} currentTrack={currentTrack} isPlaying={isPlaying} />
+        <div className="flex items-center gap-2 overflow-x-auto scrollbar-none pb-0.5">
+          {MOOD_CHIPS.map((chip) => {
+            const active = selectedMood === chip.id;
+            return (
+              <button
+                key={chip.id}
+                type="button"
+                onClick={() => setSelectedMood(chip.id)}
+                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap cursor-pointer transition-all shrink-0 border ${
+                  active
+                    ? 'bg-white text-black border-white shadow-sm'
+                    : 'bg-white/[0.05] hover:bg-white/[0.12] border-white/10 text-white/75 hover:text-white'
+                }`}
+              >
+                {chip.label}
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => setRefreshTick((t) => t + 1)}
+            className="w-8 h-8 rounded-full bg-white/[0.05] hover:bg-white/[0.12] border border-white/10 flex items-center justify-center text-white/65 hover:text-white shrink-0 cursor-pointer transition-colors"
+            aria-label="Refresh recommendations"
+            title="Refresh mix"
+          >
+            <RefreshCw size={13} className={isLoadingPersonal ? 'animate-spin' : ''} />
+          </button>
+        </div>
+      </header>
 
-      {/* ═══════════════════════ PADDED CONTENT ═══════════════════════ */}
-      <div className="flex flex-col gap-9 px-4 md:px-8 pt-8" onClick={(e) => { if (e.target === e.currentTarget) onClose?.(); }}>
+      {/* 2. Personalized Hero Spotlight */}
+      {isLoadingPersonal && !heroPick ? (
+        <div className="h-[260px] md:h-[310px] rounded-3xl bg-white/[0.04] animate-pulse border border-white/5" />
+      ) : heroPick ? (
+        <section className="relative rounded-3xl overflow-hidden border border-white/10 bg-[#120d16]/70 backdrop-blur-xl shadow-2xl">
+          {/* Ambient background blur from hero cover */}
+          <img
+            src={heroPick.coverUrl || FALLBACK_COVER}
+            alt=""
+            className="absolute inset-0 w-full h-full object-cover scale-110 blur-3xl opacity-45 pointer-events-none"
+            referrerPolicy="no-referrer"
+          />
+          <div className="absolute inset-0 bg-gradient-to-r from-[#0d0812]/90 via-[#120a18]/70 to-[#0b0710]/85 pointer-events-none" />
 
-        {/* Songs for You */}
-        {songsForYou.length > 0 && (
-          <HomeRail id="rail-songs-for-you" title="Songs for You" subtitle={`${songsForYou.length} TRACKS • POWERED BY YOUTUBE`}
-            tracks={songsForYou} cardStyle="compact" maxVisible={16} onSeeMore={onBrowseAll} />
-        )}
+          <div className="relative z-10 p-5 md:p-8 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+            {/* Left: Cover + Headline + Actions */}
+            <div className="flex flex-col sm:flex-row sm:items-center gap-5 min-w-0 flex-1">
+              <div
+                onClick={() => void handlePlay(heroPick, [heroPick, ...heroUpNext])}
+                className="relative w-32 h-32 md:w-44 md:h-44 rounded-2xl overflow-hidden shrink-0 shadow-[0_18px_45px_rgba(0,0,0,0.65)] cursor-pointer group border border-white/15"
+              >
+                <img
+                  src={heroPick.coverUrl || FALLBACK_COVER}
+                  alt={heroPick.title}
+                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                  referrerPolicy="no-referrer"
+                />
+                <div className="absolute inset-0 bg-black/30 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
+                  <div className="w-12 h-12 rounded-full bg-white text-black flex items-center justify-center shadow-lg">
+                    {resolvingId === heroPick.id ? (
+                      <Loader2 size={20} className="animate-spin" />
+                    ) : currentTrack?.id === heroPick.id && isPlaying ? (
+                      <Pause size={20} className="fill-current" />
+                    ) : (
+                      <Play size={20} className="fill-current ml-0.5" />
+                    )}
+                  </div>
+                </div>
+              </div>
 
-        {/* Sing Along: Lyrics */}
-        {lyricTracks.length > 0 && (
-          <HomeRail id="rail-lyrics" title="Sing Along: Lyrics" subtitle={`${Math.max(20, lyricTracks.length)} TRACKS WITH LYRICS`}
-            tracks={lyricTracks.slice(0, 30)} cardStyle="compact" maxVisible={16} onSeeMore={onBrowseAll} />
-        )}
+              <div className="min-w-0 space-y-2.5">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="px-2.5 py-0.5 rounded-full bg-pink-500/20 border border-pink-500/35 text-[10px] font-bold uppercase tracking-wider text-pink-300">
+                    Picked For You
+                  </span>
+                  {selectedMood !== 'all' && (
+                    <span className="px-2.5 py-0.5 rounded-full bg-white/10 text-[10px] font-semibold uppercase tracking-wider text-white/80">
+                      {MOOD_CHIPS.find((m) => m.id === selectedMood)?.label}
+                    </span>
+                  )}
+                  {(personalized?.activeLanguages || []).slice(0, 2).map((lang) => (
+                    <span key={lang} className="px-2 py-0.5 rounded-full bg-white/[0.06] text-[10px] text-white/65">
+                      {lang}
+                    </span>
+                  ))}
+                </div>
 
-        {/* Eternal Classics */}
-        <HomeRail id="rail-classics" title="Eternal Classics" subtitle="TIMELESS BOLLYWOOD • ALWAYS LOVED"
-          tracks={ETERNAL_CLASSICS} cardStyle="large" onSeeMore={onBrowseAll} />
+                <h2 className="text-2xl md:text-4xl font-black tracking-tight text-white leading-tight line-clamp-2">
+                  {heroPick.title}
+                </h2>
+                <p className="text-sm text-white/70 font-medium truncate">
+                  {heroPick.artist}
+                  {heroPick.duration ? ` • ${formatDuration(heroPick.duration)}` : ''}
+                </p>
 
-        {/* Ultra HD Playlists */}
-        {ultraHdRail.length > 0 && (
-          <HomeRail id="rail-ultra-hd" title="Ultra HD Playlists" subtitle="GENRE PICKS • HIGH FIDELITY"
-            tracks={ultraHdRail.slice(0, 10)} cardStyle="genre-overlay" onSeeMore={onBrowseAll} />
-        )}
+                <div className="flex items-center gap-2.5 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => void handlePlay(heroPick, [heroPick, ...heroUpNext])}
+                    className="px-6 py-2.5 rounded-full bg-white hover:bg-pink-500 hover:text-white text-black text-xs font-extrabold flex items-center gap-2 shadow-xl transition-all cursor-pointer active:scale-95"
+                  >
+                    {resolvingId === heroPick.id ? (
+                      <Loader2 size={14} className="animate-spin" />
+                    ) : currentTrack?.id === heroPick.id && isPlaying ? (
+                      <Pause size={14} className="fill-current" />
+                    ) : (
+                      <Play size={14} className="fill-current ml-0.5" />
+                    )}
+                    <span>{currentTrack?.id === heroPick.id && isPlaying ? 'Pause' : 'Play Now'}</span>
+                  </button>
 
-        {/* Featured This Week */}
-        {recentlyReleased.length > 0 && (
-          <HomeRail id="rail-featured" title="Featured This Week" subtitle="NEW DROPS • FRESH FROM YOUTUBE"
-            tracks={recentlyReleased} cardStyle="wide" badge="NEW" onSeeMore={onBrowseAll} />
-        )}
+                  <button
+                    type="button"
+                    onClick={() => handleToggleFav(heroPick)}
+                    className={`w-10 h-10 rounded-full border backdrop-blur-md flex items-center justify-center transition-all cursor-pointer ${
+                      favoriteIds.includes(heroPick.id)
+                        ? 'bg-pink-500/20 border-pink-500/50 text-pink-400'
+                        : 'bg-white/[0.08] border-white/15 text-white/80 hover:text-white hover:bg-white/[0.15]'
+                    }`}
+                    aria-label="Like track"
+                  >
+                    <Heart size={16} className={favoriteIds.includes(heroPick.id) ? 'fill-pink-500' : ''} />
+                  </button>
 
-        {/* Playlists for You */}
-        {recommended.length > 0 && (
-          <HomeRail id="rail-playlists" title="Playlists for You" subtitle={`${recommended.length} CURATED MIXES`}
-            tracks={recommended} cardStyle="large" onSeeMore={onBrowseAll} />
-        )}
-
-        {/* Popular Ultra HD Content */}
-        {popularContent.length > 0 && (
-          <HomeRail id="rail-popular-content" title="Popular Ultra HD Content" subtitle="TOP PICKS • HIGHEST QUALITY"
-            tracks={popularContent} cardStyle="large" onSeeMore={onBrowseAll} />
-        )}
-
-        {/* Top Videos */}
-        {livePerformances.length > 0 && (
-          <HomeRail id="rail-top-videos" title="Top Videos" subtitle="MUSIC VIDEOS • LIVE SESSIONS"
-            tracks={livePerformances} cardStyle="video" onSeeMore={onBrowseAll} />
-        )}
-
-        {/* Based on Your Recents */}
-        {continueListening.length > 0 && (
-          <HomeRail id="rail-recents" title="Based on Your Recents"
-            subtitle={`${continueListening.length} TRACKS • FROM YOUR LAST SESSION`}
-            tracks={continueListening} cardStyle="compact" maxVisible={12} onSeeMore={onBrowseAll} />
-        )}
-
-        {/* ═══════════════════════════════════════════════════════════════
-            🤖 AI PERSONALIZED NEW SECTIONS (order changes based on taste)
-           ═══════════════════════════════════════════════════════════════ */}
-        {newSectionOrder.map(key => newSectionComponents[key] || null)}
-
-        {/* Most Loved Artists */}
-        <MostLovedArtistsSection onBrowseAll={onBrowseAll} recentTracks={continueListening} />
-
-        {/* Artist Spotlight (user's top artist) */}
-        {artistSpotlightTracks.length > 0 && topArtistName && (
-          <HomeRail id="rail-artist-spotlight" title={topArtistName} subtitle="STATION • YOUR TOP ARTIST"
-            tracks={artistSpotlightTracks} cardStyle="large" badge="TOP ARTIST" onSeeMore={onBrowseAll} />
-        )}
-
-        {/* Stations for You */}
-        {stationsForYouRail.length > 0 && (
-          <HomeRail id="rail-stations" title="Stations for You" subtitle="CURATED RADIO STATIONS"
-            tracks={stationsForYouRail.slice(0, 10)} cardStyle="station" onSeeMore={onBrowseAll} />
-        )}
-
-        {/* Music by Genre */}
-        <GenreTagCloud onBrowseAll={onBrowseAll} />
-
-        {/* Albums for You */}
-        {albumsForYou.length > 0 && (
-          <HomeRail id="rail-albums" title="Albums for You" subtitle="CURATED FOR YOUR TASTE"
-            tracks={albumsForYou as RailTrack[]} cardStyle="large" onSeeMore={onBrowseAll} />
-        )}
-
-        {/* Trending Playlists */}
-        {trendingPlaylistsRail.length > 0 && (
-          <HomeRail id="rail-trending-playlists" title="Trending Playlists" subtitle="HOT RIGHT NOW"
-            tracks={trendingPlaylistsRail.slice(0, 10)} cardStyle="genre-overlay" onSeeMore={onBrowseAll} />
-        )}
-
-        {/* Trending Songs (compact 4-col) */}
-        {trendingSongsRail.length > 0 && (
-          <HomeRail id="rail-trending-songs" title="Trending Songs"
-            subtitle={`${trendingSongsRail.length} SONGS • LIVE FROM YOUTUBE`}
-            tracks={trendingSongsRail} cardStyle="compact" maxVisible={16} onSeeMore={onBrowseAll} />
-        )}
-
-        {/* Made For You */}
-        {madeForYou.length > 0 && continueListening.length > 0 && (
-          <HomeRail id="rail-mfy" title="Made For You" subtitle="PERSONALIZED BY PLAYME AI"
-            tracks={madeForYou} cardStyle="large" badge="AI" onSeeMore={onBrowseAll} />
-        )}
-
-        {/* Time-of-day */}
-        {popularPlaylists.length > 0 && (
-          <HomeRail id="rail-time" title={timeSection.title} subtitle={timeSection.subtitle}
-            tracks={popularPlaylists} cardStyle="large" onSeeMore={onBrowseAll} />
-        )}
-
-        {/* Frequent Plays */}
-        {frequentPlays.length > 0 && (
-          <HomeRail id="rail-frequent" title="Your Frequent Plays" subtitle="TRACKS YOU KEEP COMING BACK TO"
-            tracks={frequentPlays} cardStyle="large" onSeeMore={onBrowseAll} />
-        )}
-
-        {/* Podcasts Hub promo */}
-        <section id="rail-podcasts" className="flex flex-col gap-4">
-          <div className="flex items-center justify-between">
-            <div>
-              <h3 className="text-[18px] md:text-[20px] font-bold text-white tracking-tight">Podcasts in the Spotlight</h3>
-              <p className="text-[10px] text-white/35 font-mono uppercase tracking-widest mt-0.5">FEATURED PODCASTS • AUDIO BROADCASTS</p>
+                  <SongActionsMenu track={heroPick} />
+                </div>
+              </div>
             </div>
-            <button onClick={() => window.dispatchEvent(new CustomEvent('playme-navigate', { detail: { tab: 'livestage' } }))}
-              className="text-[11px] font-bold text-white/50 hover:text-white uppercase tracking-widest border border-white/10 hover:border-white/25 px-3 py-1.5 rounded-full transition-all cursor-pointer">
-              See More
-            </button>
-          </div>
-          <div className="flex items-center gap-4 p-6 rounded-2xl bg-gradient-to-r from-pink-500/10 to-rose-500/5 border border-white/5 cursor-pointer hover:bg-white/[0.03] transition-colors"
-            onClick={() => window.dispatchEvent(new CustomEvent('playme-navigate', { detail: { tab: 'livestage' } }))}>
-            <div className="w-12 h-12 rounded-xl bg-pink-500/20 border border-pink-500/20 flex items-center justify-center shrink-0">
-              <Radio size={22} className="text-pink-400" />
-            </div>
-            <div>
-              <p className="text-white font-semibold text-sm">Explore the Podcast Hub</p>
-              <p className="text-white/40 text-xs mt-0.5">Hundreds of episodes from top creators, live from YouTube</p>
-            </div>
-            <div className="ml-auto flex items-center gap-2 bg-pink-500/20 hover:bg-pink-500/30 border border-pink-500/25 text-pink-300 text-xs font-bold px-4 py-2 rounded-full transition-all shrink-0">
-              Open Hub <ChevronRight size={12} />
-            </div>
+
+            {/* Right: Compact Up Next mini-list (unique tracks) */}
+            {heroUpNext.length > 0 && (
+              <div className="w-full lg:w-[290px] shrink-0 space-y-1.5">
+                <p className="text-[10px] font-mono uppercase tracking-widest text-white/45 font-bold px-2 mb-1">
+                  Up Next in Your Mix
+                </p>
+                {heroUpNext.map((t) => {
+                  const active = currentTrack?.id === t.id;
+                  return (
+                    <div
+                      key={t.id}
+                      onClick={() => void handlePlay(t, [heroPick, ...heroUpNext])}
+                      className={`flex items-center gap-3 p-2 rounded-xl cursor-pointer transition-colors group ${
+                        active ? 'bg-white/15' : 'hover:bg-white/10 bg-black/20'
+                      }`}
+                    >
+                      <img
+                        src={t.coverUrl || FALLBACK_COVER}
+                        alt={t.title}
+                        className="w-10 h-10 rounded-lg object-cover shrink-0"
+                        referrerPolicy="no-referrer"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className={`text-xs font-bold truncate ${active ? 'text-pink-400' : 'text-white'}`}>
+                          {t.title}
+                        </p>
+                        <p className="text-[10.5px] text-white/50 truncate">{t.artist}</p>
+                      </div>
+                      <Play size={13} className="text-white/40 group-hover:text-white shrink-0 mr-1" />
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </section>
+      ) : null}
 
-        {/* Personalization prompt (if no listening history) */}
-        {continueListening.length === 0 && (
-          <div className="flex flex-col items-center gap-3 py-8 px-6 rounded-2xl bg-white/[0.02] border border-white/5 text-center">
-            <Sparkles className="text-[#1ed760]/60" size={28} />
-            <p className="text-white font-semibold text-sm">Play songs to personalize your dashboard</p>
-            <p className="text-white/40 text-xs max-w-md">
-              Playme's AI learns from what you listen to. After a few plays, sections auto-reorder to match your taste — "Made For You", "Artist Spotlight", "Most Loved Artists" and more appear here.
+      {/* 3. Quick Picks (clean 4×2 grid) */}
+      {quickPicks.length > 0 && (
+        <section className="space-y-3">
+          <div>
+            <h3 className="text-lg md:text-[21px] font-extrabold text-white tracking-tight">
+              Quick Picks
+            </h3>
+            <p className="text-[10.5px] text-white/45 uppercase tracking-[0.14em] font-semibold mt-0.5">
+              Instant play tailored to your vibe
             </p>
-            <button onClick={onBrowseAll} className="mt-1 bg-[#1ed760] text-black font-bold text-sm px-5 py-2.5 rounded-full hover:bg-[#1ed760]/90 active:scale-95 transition-all cursor-pointer">
-              Start Listening
-            </button>
           </div>
-        )}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+            {quickPicks.map((track) => {
+              const active = currentTrack?.id === track.id;
+              const liked = favoriteIds.includes(track.id);
+              return (
+                <div
+                  key={track.id}
+                  onClick={() => void handlePlay(track, quickPicks)}
+                  className={`flex items-center gap-3 p-2 rounded-xl cursor-pointer transition-all group border ${
+                    active
+                      ? 'bg-pink-500/15 border-pink-500/30'
+                      : 'bg-white/[0.03] hover:bg-white/[0.08] border-transparent'
+                  }`}
+                >
+                  <div className="relative w-12 h-12 rounded-lg overflow-hidden shrink-0 bg-black/40">
+                    <img
+                      src={track.coverUrl || FALLBACK_COVER}
+                      alt={track.title}
+                      className="w-full h-full object-cover"
+                      referrerPolicy="no-referrer"
+                    />
+                    <div
+                      className={`absolute inset-0 bg-black/45 flex items-center justify-center transition-opacity ${
+                        active || resolvingId === track.id ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                      }`}
+                    >
+                      {resolvingId === track.id ? (
+                        <Loader2 size={14} className="animate-spin text-white" />
+                      ) : active && isPlaying ? (
+                        <Pause size={14} className="fill-white text-white" />
+                      ) : (
+                        <Play size={14} className="fill-white text-white ml-0.5" />
+                      )}
+                    </div>
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className={`text-xs font-bold truncate ${active ? 'text-pink-400' : 'text-white'}`}>
+                      {track.title}
+                    </p>
+                    <p className="text-[11px] text-white/50 truncate mt-0.5">{track.artist}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleToggleFav(track);
+                    }}
+                    className={`p-1.5 rounded-full transition-opacity cursor-pointer ${
+                      liked ? 'text-pink-400 opacity-100' : 'text-white/40 opacity-0 group-hover:opacity-100 hover:text-white'
+                    }`}
+                    aria-label="Like"
+                  >
+                    <Heart size={13} className={liked ? 'fill-pink-500' : ''} />
+                  </button>
+                  <div onClick={(e) => e.stopPropagation()} className="opacity-0 group-hover:opacity-100 transition-opacity">
+                    <SongActionsMenu track={track} />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
-        {homeData?.updatedAt && (
-          <div className="text-center text-[9px] text-white/15 font-mono uppercase tracking-widest pb-4">
-            Dashboard updated {timeAgo(homeData.updatedAt)} · Auto-refreshes every 6 hours · Powered by YouTube
+      {/* 4. Made For You (Square official album art shelf) */}
+      <Shelf
+        title="Made For You"
+        subtitle={
+          personalized?.primaryArtist
+            ? `AI Mix inspired by ${personalized.primaryArtist}`
+            : 'Personalized picks based on your taste'
+        }
+        tracks={madeForYou}
+        currentTrackId={currentTrack?.id}
+        isPlaying={isPlaying}
+        resolvingId={resolvingId}
+        favoriteIds={favoriteIds}
+        onPlay={handlePlay}
+        onToggleFavorite={handleToggleFav}
+        onSeeMore={onBrowseAll}
+      />
+
+      {/* 5. Your Top Artists (Clean circular real artist portraits — zero labels!) */}
+      {topArtists.length > 0 && (
+        <section className="space-y-3">
+          <div>
+            <h3 className="text-lg md:text-[21px] font-extrabold text-white tracking-tight">
+              Your Top Artists
+            </h3>
+            <p className="text-[10.5px] text-white/45 uppercase tracking-[0.14em] font-semibold mt-0.5">
+              Real artists from your listening history
+            </p>
           </div>
-        )}
-      </div>
+          <div className="flex gap-5 overflow-x-auto scrollbar-none pb-2">
+            {topArtists.map((artist) => (
+              <button
+                type="button"
+                key={artist.name}
+                onClick={() => openArtist(artist.name)}
+                className="w-28 md:w-32 shrink-0 flex flex-col items-center gap-2.5 group cursor-pointer bg-transparent border-none p-0"
+              >
+                <div className="w-24 h-24 md:w-28 md:h-28 rounded-full overflow-hidden border border-white/15 group-hover:border-pink-400/70 shadow-lg transition-all duration-300 bg-white/5">
+                  <img
+                    src={artist.photoUrl}
+                    alt={artist.name}
+                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                    referrerPolicy="no-referrer"
+                  />
+                </div>
+                <span className="text-xs font-bold text-white/90 group-hover:text-pink-300 truncate w-full text-center transition-colors">
+                  {artist.name}
+                </span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* 6. Because You Listen (Related Artists — zero overlap!) */}
+      <Shelf
+        title={
+          personalized?.relatedArtistLabel
+            ? `Because you listen to ${personalized.primaryArtist || 'your favorites'}`
+            : 'Recommended For You'
+        }
+        subtitle={
+          personalized?.relatedArtistLabel
+            ? `Fresh picks featuring ${personalized.relatedArtistLabel} & similar artists`
+            : 'Discovered for your listening style'
+        }
+        tracks={becauseYouPlayed}
+        currentTrackId={currentTrack?.id}
+        isPlaying={isPlaying}
+        resolvingId={resolvingId}
+        favoriteIds={favoriteIds}
+        onPlay={handlePlay}
+        onToggleFavorite={handleToggleFav}
+      />
+
+      {/* 7. Jump Back In (Clean deduplicated recents — no 78-min playlists or duplicates!) */}
+      <Shelf
+        title="Jump Back In"
+        subtitle="Your recent & most-replayed songs"
+        tracks={jumpBackIn}
+        currentTrackId={currentTrack?.id}
+        isPlaying={isPlaying}
+        resolvingId={resolvingId}
+        favoriteIds={favoriteIds}
+        onPlay={handlePlay}
+        onToggleFavorite={handleToggleFav}
+      />
+
+      {/* 8. Sing Along: Lyrics (Clean 4-column grid, fixed covers) */}
+      <section className="space-y-3">
+        <div className="flex items-end justify-between">
+          <div>
+            <h3 className="text-lg md:text-[21px] font-extrabold text-white tracking-tight flex items-center gap-2">
+              <Mic2 size={18} className="text-pink-400" />
+              <span>Sing Along: Lyrics</span>
+            </h3>
+            <p className="text-[10.5px] text-white/45 uppercase tracking-[0.14em] font-semibold mt-0.5">
+              Verified synced lyrics ready to sing
+            </p>
+          </div>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+          {lyricTracks.map((track, idx) => {
+            const active = currentTrack?.id === track.id;
+            return (
+              <div
+                key={track.id}
+                onClick={() => void handlePlay(track, lyricTracks)}
+                className={`flex items-center gap-3 px-2.5 py-2 rounded-xl cursor-pointer transition-colors group ${
+                  active ? 'bg-white/10' : 'hover:bg-white/[0.06]'
+                }`}
+              >
+                <span className="w-5 text-[11px] font-mono text-white/30 text-center shrink-0">
+                  {idx + 1}
+                </span>
+                <img
+                  src={track.coverUrl || FALLBACK_COVER}
+                  alt={track.title}
+                  className="w-10 h-10 rounded-md object-cover shrink-0 bg-white/5"
+                  referrerPolicy="no-referrer"
+                  onError={(e) => {
+                    const img = e.currentTarget;
+                    if (img.dataset.fallback) return;
+                    img.dataset.fallback = '1';
+                    img.src = FALLBACK_COVER;
+                  }}
+                />
+                <div className="min-w-0 flex-1">
+                  <p className={`text-xs font-bold truncate ${active ? 'text-pink-400' : 'text-white'}`}>
+                    {track.title}
+                  </p>
+                  <p className="text-[10.5px] text-white/50 truncate">{track.artist}</p>
+                </div>
+                <span className="text-[10px] font-mono text-white/35 shrink-0 flex items-center gap-1">
+                  <Clock size={10} className="hidden xl:inline" />
+                  {formatDuration(track.duration)}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* 9. Trending in Your Languages */}
+      <Shelf
+        title={
+          personalized?.activeLanguages?.length
+            ? `Trending in ${personalized.activeLanguages[0]}`
+            : 'Trending Now'
+        }
+        subtitle="Popular releases matching your preferences"
+        tracks={trendingForYou}
+        currentTrackId={currentTrack?.id}
+        isPlaying={isPlaying}
+        resolvingId={resolvingId}
+        favoriteIds={favoriteIds}
+        onPlay={handlePlay}
+        onToggleFavorite={handleToggleFav}
+        onSeeMore={onBrowseAll}
+      />
+
+      {/* 10. Browse Moods & Genres (Matches PlayMe Discover gradient icon cards!) */}
+      <section className="space-y-3">
+        <div className="flex items-end justify-between">
+          <div>
+            <h3 className="text-lg md:text-[21px] font-extrabold text-white tracking-tight">
+              Explore by Mood & Genre
+            </h3>
+            <p className="text-[10.5px] text-white/45 uppercase tracking-[0.14em] font-semibold mt-0.5">
+              Open curated PlayMe Discover shelves
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onBrowseAll}
+            className="px-3 py-1 rounded-full bg-white/[0.08] hover:bg-white/[0.16] text-[10px] font-bold uppercase tracking-wider text-white/85 cursor-pointer transition-colors"
+          >
+            See All
+          </button>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2.5">
+          {moodGenreCards.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => {
+                setOpenedCategory(item);
+                requestAnimationFrame(() => {
+                  // Scroll the enclosing Home scroll container right to top immediately
+                  const scroller = topAnchorRef.current?.closest('.overflow-y-auto');
+                  if (scroller) scroller.scrollTo({ top: 0, behavior: 'auto' });
+                });
+              }}
+              className={`relative h-16 md:h-20 rounded-xl overflow-hidden flex items-center justify-center gap-2 px-3 bg-gradient-to-br ${item.gradient} border border-white/10 hover:scale-[1.03] active:scale-[0.98] transition-transform cursor-pointer shadow-md`}
+            >
+              <DiscoverCategoryIcon id={item.id} size={17} className="text-white drop-shadow shrink-0" />
+              <span className="text-xs font-extrabold text-white drop-shadow truncate">
+                {item.label}
+              </span>
+            </button>
+          ))}
+        </div>
+      </section>
+
+      {/* 11. Eternal Classics (Proper 16:9 widescreen ratio — zero cropped text!) */}
+      <Shelf
+        title="Eternal Classics"
+        subtitle="Timeless evergreen favorites"
+        tracks={classics}
+        variant="wide"
+        currentTrackId={currentTrack?.id}
+        isPlaying={isPlaying}
+        resolvingId={resolvingId}
+        favoriteIds={favoriteIds}
+        onPlay={handlePlay}
+        onToggleFavorite={handleToggleFav}
+      />
+
+      {/* 12. Podcasts CTA */}
+      <section className="rounded-2xl bg-gradient-to-r from-pink-500/12 via-purple-500/12 to-cyan-500/10 border border-white/10 p-5 flex items-center justify-between gap-4">
+        <div className="flex items-center gap-3.5 min-w-0">
+          <div className="w-11 h-11 rounded-2xl bg-pink-500/20 border border-pink-500/30 flex items-center justify-center text-pink-400 shrink-0">
+            <Radio size={20} />
+          </div>
+          <div className="min-w-0">
+            <h4 className="text-sm font-bold text-white truncate">Podcasts in the Spotlight</h4>
+            <p className="text-xs text-white/55 truncate mt-0.5">
+              Top shows across Business, Comedy, Technology, Health & History
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => (onOpenPodcasts ? onOpenPodcasts() : onBrowseAll())}
+          className="px-4 py-2 rounded-full bg-white/10 hover:bg-white/20 text-xs font-bold text-white shrink-0 cursor-pointer transition-colors"
+        >
+          Explore →
+        </button>
+      </section>
     </div>
   );
 };

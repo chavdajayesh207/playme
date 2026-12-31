@@ -184,28 +184,38 @@ class ServerDb {
     }
   }
 
+  private cacheSaveTimer: NodeJS.Timeout | null = null;
+  private tracksSaveTimer: NodeJS.Timeout | null = null;
+  private limitsSaveTimer: NodeJS.Timeout | null = null;
+
   private saveCache() {
-    try {
-      fs.writeFileSync(CACHE_FILE, JSON.stringify(this.apiCache, null, 2), "utf-8");
-    } catch (e) {
-      console.error("[Database] Failed to write API cache:", e);
-    }
+    if (this.cacheSaveTimer) clearTimeout(this.cacheSaveTimer);
+    this.cacheSaveTimer = setTimeout(() => {
+      this.cacheSaveTimer = null;
+      fs.promises.writeFile(CACHE_FILE, JSON.stringify(this.apiCache), "utf-8").catch((e) => {
+        console.error("[Database] Failed to write API cache:", e);
+      });
+    }, 300);
   }
 
   private saveTracks() {
-    try {
-      fs.writeFileSync(TRACKS_METADATA_FILE, JSON.stringify(this.tracks, null, 2), "utf-8");
-    } catch (e) {
-      console.error("[Database] Failed to write tracks metadata:", e);
-    }
+    if (this.tracksSaveTimer) clearTimeout(this.tracksSaveTimer);
+    this.tracksSaveTimer = setTimeout(() => {
+      this.tracksSaveTimer = null;
+      fs.promises.writeFile(TRACKS_METADATA_FILE, JSON.stringify(this.tracks), "utf-8").catch((e) => {
+        console.error("[Database] Failed to write tracks metadata:", e);
+      });
+    }, 200);
   }
 
   private saveLimits() {
-    try {
-      fs.writeFileSync(LIMITS_FILE, JSON.stringify(this.searchLimits, null, 2), "utf-8");
-    } catch (e) {
-      console.error("[Database] Failed to write search limits:", e);
-    }
+    if (this.limitsSaveTimer) clearTimeout(this.limitsSaveTimer);
+    this.limitsSaveTimer = setTimeout(() => {
+      this.limitsSaveTimer = null;
+      fs.promises.writeFile(LIMITS_FILE, JSON.stringify(this.searchLimits), "utf-8").catch((e) => {
+        console.error("[Database] Failed to write search limits:", e);
+      });
+    }, 300);
   }
 
   // Daily search limit accessors
