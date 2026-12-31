@@ -15,7 +15,7 @@
     },
     "android": {
       "package": "com.playme.app",
-      "versionCode": 2,
+      "versionCode": 4,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#05070c"
@@ -38,7 +38,7 @@
       "bundleIdentifier": "com.playme.app"
     },
     "extra": {
-      "defaultServerUrl": "https://playme-social.onrender.com"
+      "defaultServerUrl": "https://playme-gwl6.onrender.com"
     }
   }
 }
