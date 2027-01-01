@@ -14,6 +14,7 @@ import {
   Search,
   Radio,
   Play,
+  Pause,
   Loader2,
   Heart,
   Sparkles,
@@ -586,9 +587,23 @@ export const LiveStageView: React.FC = () => {
       });
   }, [stageMode, concertGroup]);
 
-  // Load keyless live full-concert feed whenever filter, artist circle, or refresh changes
+  // Load keyless live full-concert feed (cached for the app session unless user taps Refresh)
   useEffect(() => {
     if (stageMode !== 'concert' || concertManualSearchActive) return;
+    const concertCacheKey = `playme_concert_cache_${activeFilter}_${selectedConcertIcon || 'all'}`;
+    if (concertRefreshTick === 0) {
+      try {
+        const cached = sessionStorage.getItem(concertCacheKey);
+        if (cached) {
+          const parsed = JSON.parse(cached);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            setConcertFeed(parsed);
+            setIsLoadingConcertFeed(false);
+            return;
+          }
+        }
+      } catch {}
+    }
     let cancelled = false;
     setIsLoadingConcertFeed(true);
     const params = new URLSearchParams({ filter: activeFilter });
@@ -597,8 +612,11 @@ export const LiveStageView: React.FC = () => {
     fetch(`/api/concerts/feed?${params.toString()}`)
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
-        if (!cancelled && Array.isArray(d?.concerts)) {
+        if (!cancelled && Array.isArray(d?.concerts) && d.concerts.length > 0) {
           setConcertFeed(d.concerts);
+          try {
+            sessionStorage.setItem(concertCacheKey, JSON.stringify(d.concerts));
+          } catch {}
         }
       })
       .catch(() => {})
@@ -610,13 +628,28 @@ export const LiveStageView: React.FC = () => {
     };
   }, [stageMode, activeFilter, selectedConcertIcon, concertRefreshTick, concertManualSearchActive]);
 
-  // Fetch World #1 most-watched full podcast episode once on mount
+  // Fetch World #1 most-watched full podcast episode once per app session
   useEffect(() => {
+    try {
+      const cached = sessionStorage.getItem('playme_world_top_pod');
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (parsed?.id) {
+          setWorldTopPodcast(parsed);
+          return;
+        }
+      }
+    } catch {}
     let active = true;
     fetch('/api/podcasts/world-top')
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
-        if (active && d?.featured) setWorldTopPodcast(d.featured);
+        if (active && d?.featured) {
+          setWorldTopPodcast(d.featured);
+          try {
+            sessionStorage.setItem('playme_world_top_pod', JSON.stringify(d.featured));
+          } catch {}
+        }
       })
       .catch(() => {});
     return () => {
@@ -624,9 +657,27 @@ export const LiveStageView: React.FC = () => {
     };
   }, []);
 
-  // Fetch latest live episodes whenever the selected genre changes (or user hits Refresh)
+  // Session caches: persist across tab switches while the app is open,
+  // refresh only when user taps Refresh or reopens the app.
+  const categoryCacheKey = `playme_pod_cat_cache_${selectedPodcastCategory}`;
   useEffect(() => {
     if (selectedHost || podcastSearchFeedResults.length > 0) return;
+
+    // 1. If already loaded this app session and user didn't tap Refresh, use cache instantly!
+    if (categoryRefreshTick === 0) {
+      try {
+        const cached = sessionStorage.getItem(categoryCacheKey);
+        if (cached) {
+          const parsed = JSON.parse(cached);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            setLiveCategoryEpisodes(parsed);
+            setIsLoadingCategoryEpisodes(false);
+            return;
+          }
+        }
+      } catch {}
+    }
+
     let cancelled = false;
     setIsLoadingCategoryEpisodes(true);
     const params = new URLSearchParams({ category: selectedPodcastCategory });
@@ -634,8 +685,11 @@ export const LiveStageView: React.FC = () => {
     fetch(`/api/podcasts/latest?${params.toString()}`)
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
-        if (!cancelled && Array.isArray(d?.episodes)) {
+        if (!cancelled && Array.isArray(d?.episodes) && d.episodes.length > 0) {
           setLiveCategoryEpisodes(d.episodes);
+          try {
+            sessionStorage.setItem(categoryCacheKey, JSON.stringify(d.episodes));
+          } catch {}
         }
       })
       .catch(() => {})
@@ -645,7 +699,7 @@ export const LiveStageView: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [selectedPodcastCategory, categoryRefreshTick, selectedHost, podcastSearchFeedResults.length]);
+  }, [selectedPodcastCategory, categoryRefreshTick, selectedHost, podcastSearchFeedResults.length, categoryCacheKey]);
 
   // Fetch real live YouTube DPs & real subscriber counts via keyless server endpoint (cached 24h)
   const resolvedGroupsRef = React.useRef<Record<string, boolean>>({});
@@ -1445,7 +1499,7 @@ export const LiveStageView: React.FC = () => {
               </div>
             </div>
 
-            {isSearchingPodcasts || (isLoadingCategoryEpisodes && !selectedHost && podcastSearchFeedResults.length === 0 && liveCategoryEpisodes.length === 0) ? (
+            {isSearchingPodcasts || (isLoadingCategoryEpisodes && !selectedHost && podcastSearchFeedResults.length === 0 && displayedEpisodes.length === 0) ? (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
                 {[0, 1, 2, 3, 4, 5].map((i) => (
                   <div key={i} className="rounded-3xl bg-white/[0.03] border border-white/5 p-4 animate-pulse">
