@@ -2748,6 +2748,100 @@ app.post("/api/auth/google-signin", async (req, res) => {
   }
 });
 
+// 9. DELETE /api/auth/account (required by Google Play & user privacy rights)
+app.delete("/api/auth/account", authenticateToken, (req: any, res) => {
+  try {
+    const userId = req.user?.id;
+    if (!userId) return res.status(401).json({ error: "Unauthorized" });
+    const removed = userDb.deleteUser(userId);
+    if (!removed) return res.status(404).json({ error: "Account not found" });
+    return res.json({ success: true, message: "Your account and active sessions have been deleted." });
+  } catch (err: any) {
+    console.error("[Auth API] Delete account failed:", err);
+    return res.status(500).json({ error: "Failed to delete account" });
+  }
+});
+
+// Public Privacy Policy & Account Deletion pages for Google Play Store review
+app.get("/privacy", (_req, res) => {
+  res.setHeader("Content-Type", "text/html; charset=utf-8");
+  res.send(`<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>PlayMe Privacy Policy</title>
+  <style>
+    body{margin:0;background:#070912;color:#e5e7eb;font-family:system-ui,-apple-system,sans-serif;line-height:1.65;padding:32px 20px}
+    main{max-width:760px;margin:0 auto;background:#0f1320;border:1px solid rgba(255,255,255,.1);border-radius:24px;padding:32px}
+    h1{margin-top:0;color:#fff;font-size:28px}
+    h2{color:#00f2ff;font-size:18px;margin-top:28px}
+    a{color:#f472b6}
+    .muted{color:#9ca3af;font-size:13px}
+  </style>
+</head>
+<body>
+  <main>
+    <h1>PlayMe Privacy Policy</h1>
+    <p class="muted">Effective Date: January 1, 2027 · App: PlayMe (com.playme.app)</p>
+    <p>PlayMe provides music playback, playlists, social messaging, listening rooms, and peer-to-peer voice/video calling. This policy explains how PlayMe collects, uses, and protects your information.</p>
+    <h2>1. Information We Collect</h2>
+    <ul>
+      <li><strong>Account Information:</strong> Name, email address, username, profile photo, optional phone number, and bio when you create or update your profile.</li>
+      <li><strong>Messages &amp; Media:</strong> Chat messages, stories, uploaded audio/images/videos/files you choose to share inside PlayMe.</li>
+      <li><strong>Camera &amp; Microphone:</strong> Accessed only while you actively record a voice note, upload media, or participate in a voice/video call. Calls are peer-to-peer (WebRTC) and are not recorded or stored by PlayMe.</li>
+      <li><strong>Session &amp; Device Info:</strong> Basic browser/device metadata used to show active signed-in sessions in Account Security.</li>
+    </ul>
+    <h2>2. How We Use Information</h2>
+    <p>We use this data solely to operate PlayMe features (authentication, playback sync, real-time messaging, stories, listening rooms, and security). We do not sell your personal information to third parties.</p>
+    <h2>3. Data Security &amp; Encryption</h2>
+    <p>Data transmitted between the PlayMe app and our server is encrypted using HTTPS/TLS. Passwords are stored hashed using bcrypt.</p>
+    <h2>4. Account &amp; Data Deletion</h2>
+    <p>You can permanently delete your PlayMe account at any time inside the app under <strong>Settings → Account Security → Delete Account</strong>, or view instructions at <a href="/delete-account">/delete-account</a>.</p>
+    <h2>5. Contact</h2>
+    <p>For privacy inquiries, contact the PlayMe administrator through the support channel listed on the Play Store page.</p>
+  </main>
+</body>
+</html>`);
+});
+
+app.get("/delete-account", (_req, res) => {
+  res.setHeader("Content-Type", "text/html; charset=utf-8");
+  res.send(`<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Delete PlayMe Account</title>
+  <style>
+    body{margin:0;background:#070912;color:#e5e7eb;font-family:system-ui,-apple-system,sans-serif;line-height:1.65;padding:32px 20px}
+    main{max-width:680px;margin:0 auto;background:#0f1320;border:1px solid rgba(255,255,255,.1);border-radius:24px;padding:32px}
+    h1{margin-top:0;color:#fff;font-size:26px}
+    ol{padding-left:20px}
+    li{margin:8px 0}
+    a{color:#00f2ff}
+    .box{margin-top:20px;padding:16px;border-radius:16px;background:rgba(239,68,68,.12);border:1px solid rgba(239,68,68,.3);color:#fecaca}
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Delete Your PlayMe Account</h1>
+    <p>You can permanently delete your PlayMe account and active sessions at any time directly inside the app:</p>
+    <ol>
+      <li>Open <strong>PlayMe</strong> and sign in to your account.</li>
+      <li>Open <strong>Settings</strong> → <strong>Account Security</strong>.</li>
+      <li>Scroll to <strong>Danger Zone</strong> and tap <strong>Delete Account</strong>.</li>
+      <li>Confirm deletion. Your account profile, email login, and active device sessions are immediately removed.</li>
+    </ol>
+    <div class="box">
+      Note: Account deletion is permanent and cannot be undone.
+    </div>
+    <p style="margin-top:24px"><a href="/">← Back to PlayMe</a> · <a href="/privacy">Privacy Policy</a></p>
+  </main>
+</body>
+</html>`);
+});
+
 // ==========================================
 // PlayMe App Downloads (Desktop, Windows, macOS, Android, iOS)
 // ==========================================

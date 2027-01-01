@@ -325,6 +325,13 @@ class UserDb {
     if (!user || !user.sessions) return false;
     return user.sessions.some(s => s.sessionId === sessionId);
   }
+
+  public deleteUser(userId: string): boolean {
+    if (!this.users[userId]) return false;
+    delete this.users[userId];
+    this.save();
+    return true;
+  }
 }
 
 export const userDb = new UserDb();
