@@ -2354,7 +2354,8 @@ app.get("/api/auth/me", authenticateToken, (req: any, res) => {
       email: user.email,
       displayName: user.name,
       avatar: user.avatar,
-      provider: "password",
+      photoURL: user.avatar,
+      provider: user.provider || "password",
       isVerified: user.isVerified,
       phoneNumber: user.phoneNumber,
       createdAt: new Date(user.createdAt).toISOString()
@@ -2540,7 +2541,7 @@ app.post("/api/user/sync", authenticateToken, express.json({ limit: "5mb" }), (r
 
 // 6. POST /api/auth/update-profile
 app.post("/api/auth/update-profile", authenticateToken, async (req: any, res) => {
-  const { displayName, phoneNumber } = req.body;
+  const { displayName, phoneNumber, photoURL } = req.body;
   
   try {
     const user = userDb.findById(req.user.id);
@@ -2558,11 +2559,16 @@ app.post("/api/auth/update-profile", authenticateToken, async (req: any, res) =>
     if (phoneNumber !== undefined) {
       updates.phoneNumber = phoneNumber.trim();
     }
+    if (typeof photoURL === "string" && photoURL.trim()) {
+      updates.avatar = photoURL.trim();
+    }
 
     const updatedUser = userDb.update(user.id, updates);
     if (!updatedUser) {
       return res.status(500).json({ error: "Failed to update profile" });
     }
+
+    socialDb.syncUser(updatedUser);
 
     res.json({
       message: "Profile updated successfully!",
@@ -2571,7 +2577,8 @@ app.post("/api/auth/update-profile", authenticateToken, async (req: any, res) =>
         email: updatedUser.email,
         displayName: updatedUser.name,
         avatar: updatedUser.avatar,
-        provider: "password",
+        photoURL: updatedUser.avatar,
+        provider: updatedUser.provider || "password",
         isVerified: updatedUser.isVerified,
         phoneNumber: updatedUser.phoneNumber,
         createdAt: new Date(updatedUser.createdAt).toISOString()
@@ -2717,10 +2724,16 @@ app.post("/api/auth/google-signin", async (req, res) => {
       user = userDb.create(verifiedName, verifiedEmail, passwordHash);
       user = userDb.update(user.id, {
         isVerified: true,
+        provider: "google",
         avatar: verifiedPhoto || user.avatar,
       })!;
-    } else if (verifiedPhoto && (!user.avatar || user.avatar.includes("dicebear.com"))) {
-      user = userDb.update(user.id, { avatar: verifiedPhoto, isVerified: true })!;
+    } else {
+      const patch: any = { isVerified: true, lastLogin: Date.now() };
+      if (!user.provider) patch.provider = "google";
+      if (verifiedPhoto && (!user.avatar || user.avatar.includes("dicebear.com"))) {
+        patch.avatar = verifiedPhoto;
+      }
+      user = userDb.update(user.id, patch)!;
     }
 
     socialDb.syncUser(user);

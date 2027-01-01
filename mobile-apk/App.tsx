@@ -34,6 +34,31 @@ export default function App() {
   const [hasError, setHasError] = useState(false);
   const [showUrlEdit, setShowUrlEdit] = useState(false);
 
+  const injectAuthToken = (token: string) => {
+    const escaped = token.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/[\r\n]/g, '');
+    webViewRef.current?.injectJavaScript(`
+      try {
+        localStorage.setItem('playme_auth_token', '${escaped}');
+        window.dispatchEvent(new Event('playme-auth-token-updated'));
+      } catch (e) {}
+      true;
+    `);
+  };
+
+  useEffect(() => {
+    const handleUrl = (url: string | null) => {
+      if (!url) return;
+      const match = url.match(/^playme:\/\/auth\?.*token=([^&]+)/i);
+      if (match && match[1]) {
+        const token = decodeURIComponent(match[1]);
+        injectAuthToken(token);
+      }
+    };
+    Linking.getInitialURL().then(handleUrl).catch(() => {});
+    const sub = Linking.addEventListener('url', ({ url }) => handleUrl(url));
+    return () => sub.remove();
+  }, []);
+
   useEffect(() => {
     AsyncStorage.getItem(STORAGE_KEY)
       .then((saved) => {
@@ -127,6 +152,26 @@ export default function App() {
             allowsFullscreenVideo
             setSupportMultipleWindows={false}
             pullToRefreshEnabled
+            injectedJavaScriptBeforeContentLoaded={`
+              window.PlayMeNative = {
+                isMobileApp: function() { return true; },
+                openGoogleLogin: function(url) {
+                  window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'open-external', url: url }));
+                },
+                openExternalUrl: function(url) {
+                  window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'open-external', url: url }));
+                }
+              };
+              true;
+            `}
+            onMessage={(event) => {
+              try {
+                const payload = JSON.parse(event.nativeEvent.data || '{}');
+                if (payload.type === 'open-external' && typeof payload.url === 'string') {
+                  Linking.openURL(payload.url).catch(() => {});
+                }
+              } catch {}
+            }}
             onNavigationStateChange={(navState) => setCanGoBack(navState.canGoBack)}
             onError={() => setHasError(true)}
             onHttpError={(e) => {

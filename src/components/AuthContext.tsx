@@ -1,6 +1,12 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { playmeDb } from '../lib/db';
-import { signInWithPopup, onAuthStateChanged, signOut } from 'firebase/auth';
+import {
+  signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
+  onAuthStateChanged,
+  signOut,
+} from 'firebase/auth';
 import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
 import { firebaseAuth, googleProvider, db, storage } from '../lib/firebase';
@@ -72,10 +78,33 @@ const formatUserProfile = (raw: any): UserProfile => {
   };
 };
 
+const isEmbeddedMobileApp = (): boolean => {
+  if (typeof window === 'undefined') return false;
+  const w = window as any;
+  if (w.PlayMeNative?.isMobileApp?.()) return true;
+  if (w.ReactNativeWebView) return true;
+  return /PlayMeAPK/i.test(navigator.userAgent || '');
+};
+
+const friendlyAuthError = (err: any): string => {
+  const code = err?.code || '';
+  if (code === 'auth/unauthorized-domain') {
+    return `Domain "${window.location.hostname}" is not authorized in Firebase Auth. Add it in Firebase Console → Authentication → Settings → Authorized domains.`;
+  }
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+    return 'Google sign-in window was closed before completing.';
+  }
+  if (code === 'auth/network-request-failed') {
+    return 'Network error while connecting to Google. Check your internet.';
+  }
+  return err?.message || 'Google sign-in failed. Please try again.';
+};
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
   const [showPremiumModal, setShowPremiumModal] = useState(false);
+  const lastVerifiedTokenRef = useRef<string | null>(null);
 
   const syncProfileToLocalDB = async (profile: UserProfile) => {
     try {
@@ -113,10 +142,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (res.ok) {
           const data = await res.json();
           const profile = formatUserProfile({ ...data.user, provider: 'google' });
+          lastVerifiedTokenRef.current = data.token;
           localStorage.setItem('playme_auth_token', data.token);
           window.dispatchEvent(new Event('playme-auth-token-updated'));
           setUser(profile);
           await syncProfileToLocalDB(profile);
+          await syncToFirestore(profile);
           return true;
         }
       } catch (err) {
@@ -125,10 +156,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return false;
     };
 
-    const initSession = async () => {
+    const verifyStoredToken = async (showSpinner: boolean) => {
       const token = localStorage.getItem('playme_auth_token');
       if (!token) {
-        setLoading(false);
+        lastVerifiedTokenRef.current = null;
+        if (showSpinner) setLoading(false);
+        return;
+      }
+      if (!showSpinner && token === lastVerifiedTokenRef.current) {
         return;
       }
 
@@ -143,20 +178,46 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (res.ok) {
           const rawProfile = await res.json();
           const profile = formatUserProfile(rawProfile);
+          lastVerifiedTokenRef.current = token;
           setUser(profile);
           await syncProfileToLocalDB(profile);
-        } else {
+        } else if (res.status === 401 || res.status === 403 || res.status === 404) {
           localStorage.removeItem('playme_auth_token');
+          lastVerifiedTokenRef.current = null;
           setUser(null);
         }
       } catch (err) {
         console.warn('[Auth] Failed to verify session:', err);
       } finally {
-        setLoading(false);
+        if (showSpinner) setLoading(false);
       }
     };
 
+    const initSession = async () => {
+      // Complete any pending signInWithRedirect (e.g., mobile browser)
+      try {
+        const redirectRes = await getRedirectResult(firebaseAuth);
+        if (redirectRes?.user) {
+          await exchangeFirebaseToken(redirectRes.user);
+        }
+      } catch (err) {
+        console.warn('[Auth] Redirect result check failed:', err);
+      }
+      await verifyStoredToken(true);
+    };
+
     initSession();
+
+    const onTokenUpdated = () => {
+      const token = localStorage.getItem('playme_auth_token');
+      if (!token) {
+        lastVerifiedTokenRef.current = null;
+        setUser(null);
+        return;
+      }
+      verifyStoredToken(false);
+    };
+    window.addEventListener('playme-auth-token-updated', onTokenUpdated);
 
     // Auto-issue a server JWT when a user already has an active Firebase Google session without playme_auth_token
     const unsubFb = onAuthStateChanged(firebaseAuth, async (fbUser) => {
@@ -165,7 +226,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     });
 
-    return () => unsubFb();
+    return () => {
+      window.removeEventListener('playme-auth-token-updated', onTokenUpdated);
+      unsubFb();
+    };
   }, []);
 
   const loginWithEmail = async (email: string, pass: string): Promise<UserProfile> => {
@@ -183,8 +247,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       const profile = formatUserProfile(data.user);
+      lastVerifiedTokenRef.current = data.token;
       localStorage.setItem('playme_auth_token', data.token);
       setUser(profile);
+      window.dispatchEvent(new Event('playme-auth-token-updated'));
       await syncProfileToLocalDB(profile);
       await syncToFirestore(profile); // <-- sync to Firestore for social search
       return profile;
@@ -196,51 +262,58 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const loginWithGoogle = async (): Promise<UserProfile> => {
     setLoading(true);
     try {
-      const result = await signInWithPopup(firebaseAuth, googleProvider);
-      const fbUser = result.user;
-
-      // Try to register/login via backend with Google credentials
-      let profile: UserProfile;
-      try {
-        const idToken = await fbUser.getIdToken();
-        const res = await fetch('/api/auth/google-signin', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            idToken,
-            uid: fbUser.uid,
-            email: fbUser.email,
-            displayName: fbUser.displayName,
-            photoURL: fbUser.photoURL,
-          })
-        });
-        const data = await res.json();
-        if (res.ok) {
-          profile = formatUserProfile({ ...data.user, provider: 'google' });
-          localStorage.setItem('playme_auth_token', data.token);
-          window.dispatchEvent(new Event('playme-auth-token-updated'));
+      // Inside Android APK / Expo wrapper: open system browser (Google blocks OAuth inside WebViews)
+      if (isEmbeddedMobileApp()) {
+        const bridgeUrl = `${window.location.origin}/?google_bridge=1`;
+        const w = window as any;
+        if (w.PlayMeNative?.openGoogleLogin) {
+          w.PlayMeNative.openGoogleLogin(bridgeUrl);
+        } else if (w.ReactNativeWebView) {
+          w.ReactNativeWebView.postMessage(JSON.stringify({ type: 'open-external', url: bridgeUrl }));
         } else {
-          // Backend doesn't have google-signin endpoint yet — create local profile
-          throw new Error('backend-unavailable');
+          window.open(bridgeUrl, '_system');
         }
-      } catch {
-        // Fallback: create profile from Google data directly
-        profile = {
-          uid: fbUser.uid,
-          email: fbUser.email || '',
-          displayName: fbUser.displayName || 'Google User',
-          photoURL: fbUser.photoURL || undefined,
-          provider: 'google',
-          createdAt: new Date().toISOString(),
-          isVerified: true,
-          isSubscribed: false,
-        };
-        // Store a Google-specific token marker
-        localStorage.setItem('playme_google_uid', fbUser.uid);
-        localStorage.setItem('playme_auth_provider', 'google');
+        const bridgeErr: any = new Error('Opening your browser to sign in with Google… After signing in, you will return to PlayMe automatically.');
+        bridgeErr.code = 'OPENING_GOOGLE_BROWSER';
+        throw bridgeErr;
       }
 
+      let result;
+      try {
+        result = await signInWithPopup(firebaseAuth, googleProvider);
+      } catch (popupErr: any) {
+        if (popupErr?.code === 'auth/popup-blocked') {
+          await signInWithRedirect(firebaseAuth, googleProvider);
+          const redirectErr: any = new Error('Redirecting to Google sign-in…');
+          redirectErr.code = 'OPENING_GOOGLE_BROWSER';
+          throw redirectErr;
+        }
+        throw new Error(friendlyAuthError(popupErr));
+      }
+
+      const fbUser = result.user;
+      const idToken = await fbUser.getIdToken();
+      const res = await fetch('/api/auth/google-signin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          idToken,
+          uid: fbUser.uid,
+          email: fbUser.email,
+          displayName: fbUser.displayName,
+          photoURL: fbUser.photoURL,
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.token) {
+        throw new Error(data?.error || 'Could not link Google account with PlayMe server. Please try again.');
+      }
+
+      const profile = formatUserProfile({ ...data.user, provider: 'google' });
+      lastVerifiedTokenRef.current = data.token;
+      localStorage.setItem('playme_auth_token', data.token);
       setUser(profile);
+      window.dispatchEvent(new Event('playme-auth-token-updated'));
       await syncProfileToLocalDB(profile);
       await syncToFirestore(profile);
       return profile;
@@ -264,8 +337,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       const profile = formatUserProfile(data.user);
+      lastVerifiedTokenRef.current = data.token;
       localStorage.setItem('playme_auth_token', data.token);
       setUser(profile);
+      window.dispatchEvent(new Event('playme-auth-token-updated'));
       await syncProfileToLocalDB(profile);
       await syncToFirestore(profile); // <-- sync to Firestore for social search
       return profile;
@@ -301,6 +376,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const logout = async (): Promise<void> => {
+    lastVerifiedTokenRef.current = null;
     localStorage.removeItem('playme_auth_token');
     localStorage.removeItem('playme_google_uid');
     localStorage.removeItem('playme_auth_provider');

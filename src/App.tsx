@@ -14,6 +14,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { LaunchSplash } from './components/LaunchSplash';
 import { CallOverlay } from './components/social/CallOverlay';
 import { GlobalListeningRoom } from './components/social/ListeningRoomModal';
+import { GoogleAuthBridge } from './components/GoogleAuthBridge';
 
 const AuthModal = lazy(() => import('./components/AuthModal').then(m => ({ default: m.AuthModal })));
 const UserProfilePortal = lazy(() => import('./components/UserProfilePortal').then(m => ({ default: m.UserProfilePortal })));
@@ -132,6 +133,18 @@ const MainAppContent: React.FC = () => {
 };
 
 export default function App() {
+  const isGoogleBridge =
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).get('google_bridge') === '1';
+
+  if (isGoogleBridge) {
+    return (
+      <ErrorBoundary>
+        <GoogleAuthBridge />
+      </ErrorBoundary>
+    );
+  }
+
   return (
     <ErrorBoundary>
       <LaunchSplash />

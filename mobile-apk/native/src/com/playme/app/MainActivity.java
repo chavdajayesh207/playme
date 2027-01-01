@@ -10,6 +10,7 @@ import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.graphics.Insets;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
@@ -21,9 +22,11 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.webkit.CookieManager;
 import android.webkit.DownloadListener;
+import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
@@ -62,6 +65,44 @@ public class MainActivity extends Activity {
     private ValueCallback<Uri[]> filePathCallback;
     private PermissionRequest pendingWebPermissionRequest;
     private SharedPreferences prefs;
+    private String pendingAuthToken = null;
+    private boolean pageLoadedOnce = false;
+
+    public class PlayMeNativeBridge {
+        @JavascriptInterface
+        public boolean isMobileApp() {
+            return true;
+        }
+
+        @JavascriptInterface
+        public void openGoogleLogin(final String url) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        String target = (url != null && url.startsWith("http")) ? url : (getServerUrl() + "/?google_bridge=1");
+                        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(target));
+                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(intent);
+                    } catch (Exception e) {
+                        Toast.makeText(MainActivity.this, "Could not open browser for Google sign-in", Toast.LENGTH_SHORT).show();
+                    }
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void openExternalUrl(final String url) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+                    } catch (Exception ignored) { }
+                }
+            });
+        }
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -76,6 +117,7 @@ public class MainActivity extends Activity {
 
         rootLayout = new FrameLayout(this);
         rootLayout.setBackgroundColor(Color.parseColor("#05070c"));
+        applySystemBarInsets();
 
         webView = new WebView(this);
         webView.setBackgroundColor(Color.parseColor("#05070c"));
@@ -93,8 +135,84 @@ public class MainActivity extends Activity {
         ));
 
         setContentView(rootLayout);
+        extractAuthTokenFromIntent(getIntent());
         requestInitialPermissions();
         loadConfiguredUrl();
+    }
+
+    private void applySystemBarInsets() {
+        rootLayout.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+            @Override
+            public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
+                if (customVideoView != null) {
+                    v.setPadding(0, 0, 0, 0);
+                    return insets;
+                }
+                int left = 0, top = 0, right = 0, bottom = 0;
+                if (Build.VERSION.SDK_INT >= 30) {
+                    Insets sys = insets.getInsets(
+                            WindowInsets.Type.systemBars()
+                                    | WindowInsets.Type.displayCutout()
+                                    | WindowInsets.Type.ime()
+                    );
+                    left = sys.left;
+                    top = sys.top;
+                    right = sys.right;
+                    bottom = sys.bottom;
+                } else {
+                    left = insets.getSystemWindowInsetLeft();
+                    top = insets.getSystemWindowInsetTop();
+                    right = insets.getSystemWindowInsetRight();
+                    bottom = insets.getSystemWindowInsetBottom();
+                }
+                v.setPadding(left, top, right, bottom);
+                if (Build.VERSION.SDK_INT >= 30) {
+                    return WindowInsets.CONSUMED;
+                }
+                return insets.consumeSystemWindowInsets();
+            }
+        });
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (extractAuthTokenFromIntent(intent) && pageLoadedOnce) {
+            injectPendingAuthToken(true);
+        }
+    }
+
+    private boolean extractAuthTokenFromIntent(Intent intent) {
+        if (intent == null || intent.getData() == null) return false;
+        Uri data = intent.getData();
+        if ("playme".equalsIgnoreCase(data.getScheme()) && "auth".equalsIgnoreCase(data.getHost())) {
+            String token = data.getQueryParameter("token");
+            if (token != null && !token.trim().isEmpty()) {
+                pendingAuthToken = token.trim();
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void injectPendingAuthToken(final boolean reloadAfter) {
+        if (pendingAuthToken == null || webView == null) return;
+        final String token = pendingAuthToken;
+        pendingAuthToken = null;
+        final String escaped = token.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "").replace("\r", "");
+        final String js = "try{"
+                + "localStorage.setItem('playme_auth_token','" + escaped + "');"
+                + "window.dispatchEvent(new Event('playme-auth-token-updated'));"
+                + (reloadAfter ? "window.location.reload();" : "")
+                + "}catch(e){}";
+        webView.post(new Runnable() {
+            @Override
+            public void run() {
+                webView.evaluateJavascript(js, null);
+                Toast.makeText(MainActivity.this, "Signed in to PlayMe!", Toast.LENGTH_SHORT).show();
+            }
+        });
     }
 
     private void configureWebView(WebView wv) {
@@ -116,8 +234,10 @@ public class MainActivity extends Activity {
 
         String ua = settings.getUserAgentString();
         if (ua != null && !ua.contains("PlayMeAPK")) {
-            settings.setUserAgentString(ua.replace("; wv", "") + " PlayMeAPK/5.5.0");
+            settings.setUserAgentString(ua.replace("; wv", "") + " PlayMeAPK/5.5.1");
         }
+
+        wv.addJavascriptInterface(new PlayMeNativeBridge(), "PlayMeNative");
 
         CookieManager cm = CookieManager.getInstance();
         cm.setAcceptCookie(true);
@@ -174,8 +294,12 @@ public class MainActivity extends Activity {
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
                 if (!hadMainFrameError && url != null && !url.startsWith("about:")) {
+                    pageLoadedOnce = true;
                     errorOverlay.setVisibility(View.GONE);
                     webView.setVisibility(View.VISIBLE);
+                    if (pendingAuthToken != null) {
+                        injectPendingAuthToken(false);
+                    }
                 }
             }
 
@@ -258,6 +382,7 @@ public class MainActivity extends Activity {
                         ViewGroup.LayoutParams.MATCH_PARENT
                 ));
                 setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+                rootLayout.setPadding(0, 0, 0, 0);
                 getWindow().getDecorView().setSystemUiVisibility(
                         View.SYSTEM_UI_FLAG_FULLSCREEN
                                 | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
@@ -277,6 +402,7 @@ public class MainActivity extends Activity {
                 webView.setVisibility(View.VISIBLE);
                 setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
                 getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
+                rootLayout.requestApplyInsets();
             }
         });
     }

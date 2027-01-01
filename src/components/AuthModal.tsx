@@ -165,6 +165,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
   const handleGoogleLogin = async () => {
     setLoading(true);
     setError(null);
+    setSuccess(null);
     try {
       await loginWithGoogle();
       setSuccess('Signed in with Google!');
@@ -173,7 +174,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
         clearForm();
       }, 900);
     } catch (err: any) {
-      setError(err?.message || 'Google sign-in failed. Please try again.');
+      if (err?.code === 'OPENING_GOOGLE_BROWSER') {
+        setSuccess(err.message);
+      } else {
+        setError(err?.message || 'Google sign-in failed. Please try again.');
+      }
     } finally {
       setLoading(false);
     }
@@ -560,7 +565,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
               <div className="mt-8 text-center text-xs text-white/50 font-sans select-none">
                 {activeTab === 'login' ? (
                   <p>
-                    Already have an account?{' '}
+                    Don&apos;t have an account?{' '}
                     <button
                       type="button"
                       onClick={() => handleTabChange('signup')}

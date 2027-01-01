@@ -1458,7 +1458,7 @@ export const MavFarmView: React.FC<MavFarmViewProps> = ({ onAuthClick, onProfile
 
         {/* Top Header Navigation — Hidden in full-screen Social/Chat mode */}
         {!isSocialTab && (
-        <nav className={`relative z-[35] flex items-center justify-between px-3 sm:px-6 md:px-8 py-2.5 md:py-4 shrink-0 gap-2 md:gap-4 transition-opacity duration-300 ${(lyricMode !== 'off' || (isPodcastPlayerActive && isPodcastTheaterFullscreen)) ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}>
+        <nav className={`relative z-[35] flex items-center justify-between px-3 sm:px-6 md:px-8 pt-[max(0.625rem,env(safe-area-inset-top))] pb-2.5 md:py-4 shrink-0 gap-2 md:gap-4 transition-opacity duration-300 ${(lyricMode !== 'off' || (isPodcastPlayerActive && isPodcastTheaterFullscreen)) ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}>
           {/* LEFT: PlayMe Logo */}
           <div 
             onClick={() => {

@@ -34,6 +34,7 @@ export interface UserRecord {
   email: string;
   passwordHash: string;
   avatar: string;
+  provider?: "password" | "google";
   isVerified: boolean;
   createdAt: number;
   updatedAt: number;
