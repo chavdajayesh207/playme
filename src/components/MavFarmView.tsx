@@ -2236,7 +2236,7 @@ export const MavFarmView: React.FC<MavFarmViewProps> = ({ onAuthClick, onProfile
                         )}
 
                         {/* Mobile-only clean stacked controls (< md) */}
-                        <div className="md:hidden mt-4 flex flex-col gap-3.5 w-full">
+                        <div className="md:hidden mt-3 pt-2.5 pb-1 px-1 flex flex-col gap-3 w-full rounded-2xl bg-gradient-to-t from-black/75 via-black/40 to-transparent">
                           {/* Full-width draggable progress bar */}
                           <div className="w-full space-y-1.5">
                             <SeekBar
@@ -2541,7 +2541,7 @@ export const MavFarmView: React.FC<MavFarmViewProps> = ({ onAuthClick, onProfile
                                   playTrack(track, sourceList.length > 0 ? sourceList : [track]);
                                 }
                               }}
-                              className={`relative cursor-pointer transition-all duration-300 ease-out flex items-center justify-center shrink-0 hover:scale-105 active:scale-95 group ${containerClass}`}
+                              className={`relative cursor-pointer transition-transform duration-200 ease-out will-change-transform flex items-center justify-center shrink-0 hover:scale-105 active:scale-95 group ${containerClass}`}
                               role="button"
                               aria-label={`${roleLabel}: ${track.title}`}
                             >
@@ -2564,7 +2564,7 @@ export const MavFarmView: React.FC<MavFarmViewProps> = ({ onAuthClick, onProfile
                                 )}
                               </div>
 
-                              <div className={`relative ${wrapperClass} transition-all duration-500 ease-out`}>
+                              <div className={`relative ${wrapperClass} transition-transform duration-200 ease-out will-change-transform`}>
                                 {/* Live SVG progress ring around active circle */}
                                 {isActive && (
                                   <svg
@@ -2601,9 +2601,11 @@ export const MavFarmView: React.FC<MavFarmViewProps> = ({ onAuthClick, onProfile
                                   </svg>
                                 )}
 
-                                <div className={`relative rounded-full overflow-hidden ${imgClass} transition-all duration-500 ease-out bg-black/50`}>
+                                <div className={`relative rounded-full overflow-hidden ${imgClass} bg-black/50`}>
                                   <img
                                     alt={track.title}
+                                    loading="lazy"
+                                    decoding="async"
                                     className="w-full h-full object-cover select-none pointer-events-none"
                                     src={track.coverUrl || FALLBACK_CAROUSEL_COVER}
                                     onError={(e) => {

@@ -111,7 +111,9 @@ export const PlayMeDiscoverHub: React.FC<PlayMeDiscoverHubProps> = ({
   // Results state
   const [results, setResults] = useState<Track[]>([]);
   const [resultsLabel, setResultsLabel] = useState('');
-  const [resultsView, setResultsView] = useState<'grid' | 'list'>('grid');
+  const [resultsView, setResultsView] = useState<'grid' | 'list'>(() =>
+    typeof window !== 'undefined' && window.innerWidth < 768 ? 'list' : 'grid'
+  );
   const [isLoadingResults, setIsLoadingResults] = useState(false);
   const [resultsError, setResultsError] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
@@ -511,17 +513,17 @@ export const PlayMeDiscoverHub: React.FC<PlayMeDiscoverHubProps> = ({
       <div
         key={track.id}
         onClick={() => void handlePlayTrack(track, list)}
-        className={`px-3 py-2.5 rounded-2xl border backdrop-blur-md flex items-center gap-3.5 cursor-pointer group transition-all ${
+        className={`px-2.5 py-2 md:px-3 md:py-2.5 rounded-xl md:rounded-2xl border backdrop-blur-md flex items-center gap-2.5 md:gap-3.5 cursor-pointer group transition-colors ${
           active
             ? 'bg-pink-500/18 border-pink-400/45 shadow-[0_0_20px_rgba(236,72,153,0.14)]'
             : 'bg-white/[0.03] hover:bg-white/[0.08] border-white/[0.06] hover:border-white/15'
         }`}
       >
-        <span className="text-[11px] font-mono text-white/35 w-5 text-center shrink-0">
+        <span className="hidden sm:inline text-[11px] font-mono text-white/35 w-5 text-center shrink-0">
           {String(index + 1).padStart(2, '0')}
         </span>
-        <div className="w-12 h-12 rounded-xl overflow-hidden shrink-0 border border-white/10 relative bg-black/40">
-          <img src={track.coverUrl} alt={track.title} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+        <div className="w-11 h-11 md:w-12 md:h-12 rounded-lg md:rounded-xl overflow-hidden shrink-0 border border-white/10 relative bg-black/40">
+          <img src={track.coverUrl} alt={track.title} loading="lazy" decoding="async" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
           <div className="absolute inset-0 bg-black/45 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
             <Play size={15} fill="currentColor" className="text-white" />
           </div>
@@ -584,8 +586,166 @@ export const PlayMeDiscoverHub: React.FC<PlayMeDiscoverHubProps> = ({
     );
   }
 
+  const isActivelySearching = Boolean(
+    activeChips.length > 0 || searchQuery.trim() || aiSummary || isLoadingResults || isLoadingAi || resultsError
+  );
+
+  const resultsPanelNode = isActivelySearching ? (
+    <div ref={resultsRef} className="scroll-mt-20">
+      <section className="rounded-2xl md:rounded-3xl border border-white/10 bg-black/45 md:bg-black/32 backdrop-blur-lg p-3 sm:p-4 md:p-6 space-y-3.5 md:space-y-5 shadow-[0_16px_50px_rgba(0,0,0,0.35)]">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border-b border-white/10 pb-3">
+          <div className="flex items-center justify-between gap-2 min-w-0">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <h3 className="text-sm md:text-base font-black text-white truncate">
+                {isLoadingAi
+                  ? 'AI is curating real tracks...'
+                  : aiSummary
+                    ? aiSummary
+                    : resultsLabel
+                      ? resultsLabel
+                      : searchQuery.trim()
+                        ? searchQuery.trim()
+                        : 'Combined Discovery'}
+              </h3>
+              {!isLoadingResults && !isLoadingAi && results.length > 0 && (
+                <span className="text-[10px] font-mono text-white/45 uppercase shrink-0">
+                  {results.length} tracks
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={clearAllFilters}
+              className="sm:hidden px-2.5 py-1 rounded-full bg-white/10 text-[10px] font-bold text-white/75 shrink-0 cursor-pointer"
+            >
+              Clear
+            </button>
+          </div>
+
+          {activeChips.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {activeChips.map(({ group, item }) => (
+                <button
+                  key={`${group}_${item!.id}`}
+                  type="button"
+                  onClick={() => {
+                    if (group === 'moods') toggleId(setSelectedMoods, item!.id);
+                    else if (group === 'genres') toggleId(setSelectedGenres, item!.id);
+                    else if (group === 'listenWay') toggleId(setSelectedListenWay, item!.id);
+                    else toggleId(setSelectedPodcasts, item!.id);
+                  }}
+                  className="px-2.5 py-1 rounded-full bg-pink-500/25 border border-pink-400/45 text-[11px] font-bold text-pink-100 flex items-center gap-1 cursor-pointer hover:bg-rose-500/35"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <DiscoverCategoryIcon id={item!.id} size={12} className="text-pink-100" />
+                    <span>{item!.label}</span>
+                  </span>
+                  <X size={11} />
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
+            <div className="flex items-center bg-black/30 border border-white/10 rounded-full p-0.5">
+              <button
+                type="button"
+                onClick={() => setResultsView('list')}
+                title="List view"
+                className={`p-1.5 rounded-full cursor-pointer transition-colors ${resultsView === 'list' ? 'bg-white/20 text-white' : 'text-white/45 hover:text-white'}`}
+              >
+                <List size={13} />
+              </button>
+              <button
+                type="button"
+                onClick={() => setResultsView('grid')}
+                title="Grid view"
+                className={`p-1.5 rounded-full cursor-pointer transition-colors ${resultsView === 'grid' ? 'bg-white/20 text-white' : 'text-white/45 hover:text-white'}`}
+              >
+                <LayoutGrid size={13} />
+              </button>
+            </div>
+
+            {results.length > 0 && (
+              <button
+                type="button"
+                onClick={() => void handleSaveResultsAsPlaylist()}
+                className="px-2.5 md:px-3 py-1.5 rounded-full bg-white/10 hover:bg-[#00f2ff]/20 border border-white/10 hover:border-[#00f2ff]/40 text-[11px] font-semibold text-white flex items-center gap-1 cursor-pointer transition-colors"
+              >
+                <ListPlus size={13} className="text-[#00f2ff]" />
+                <span className="hidden sm:inline">Save Playlist</span>
+                <span className="sm:hidden">Save</span>
+              </button>
+            )}
+
+            {(selectedMoods.length > 0 || selectedGenres.length > 0) && (
+              <button
+                type="button"
+                onClick={handleSaveCombo}
+                className="px-2.5 md:px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-[11px] font-semibold text-white flex items-center gap-1 cursor-pointer"
+              >
+                <Bookmark size={12} /> <span className="hidden sm:inline">Save Combo</span>
+              </button>
+            )}
+
+            {results.length > 0 && (
+              <button
+                type="button"
+                onClick={() => playTrack(results[0], results)}
+                className="px-3.5 md:px-4 py-1.5 rounded-full bg-gradient-to-r from-pink-500 to-purple-600 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer shadow-[0_0_18px_rgba(236,72,153,0.35)]"
+              >
+                <Play size={11} fill="currentColor" /> Play All
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={clearAllFilters}
+              className="hidden sm:inline-flex px-3 py-1.5 rounded-full bg-white/5 hover:bg-white/15 text-[11px] font-semibold text-white/70 hover:text-white cursor-pointer"
+            >
+              Clear
+            </button>
+          </div>
+        </div>
+
+        {savedNotice && (
+          <span className="inline-block text-[11px] font-bold text-emerald-300 bg-emerald-500/15 px-2.5 py-0.5 rounded-full">
+            {savedNotice}
+          </span>
+        )}
+
+        {isLoadingResults || isLoadingAi ? (
+          <div className="py-10 text-center text-pink-400 flex flex-col items-center gap-2">
+            <Loader2 size={24} className="animate-spin" />
+            <p className="text-xs text-white/60">Finding playable tracks...</p>
+          </div>
+        ) : resultsError ? (
+          <div className="p-3.5 rounded-2xl bg-rose-500/15 border border-rose-500/30 text-rose-200 text-xs flex items-center gap-2">
+            <AlertCircle size={15} />
+            <span>{resultsError}</span>
+          </div>
+        ) : results.length === 0 ? (
+          <p className="py-10 text-center text-xs text-white/50">
+            No matching results found. Try fewer filters or another search phrase.
+          </p>
+        ) : resultsView === 'grid' ? (
+          <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5 md:gap-3.5">
+            {results.map((t) => renderGridTrackCard(t, results))}
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-1.5 md:gap-2.5">
+            {results.map((t, i) => renderListTrackRow(t, results, i))}
+          </div>
+        )}
+      </section>
+    </div>
+  ) : null;
+
   return (
-    <div className="flex flex-col gap-9 pb-32">
+    <div className="flex flex-col gap-5 md:gap-9 pb-32">
+      {/* When actively searching, show Results immediately at the TOP on mobile & desktop */}
+      {resultsPanelNode}
+
       {/* Optional inline search bar when used standalone inside Live/Hub tab */}
       {showInlineSearch && (
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-white/10 pb-5">
@@ -611,8 +771,8 @@ export const PlayMeDiscoverHub: React.FC<PlayMeDiscoverHubProps> = ({
         </div>
       )}
 
-      {/* Languages (personalizes shelves inside every Mood/Genre) + Trending */}
-      <section className="space-y-2.5">
+      {/* Languages & Trending (tucked below results when searching on mobile) */}
+      <section className={`space-y-2.5 ${isActivelySearching ? 'hidden md:block' : ''}`}>
         <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none pb-0.5">
           <span className="text-[10px] font-mono uppercase tracking-widest text-white/45 font-bold shrink-0 mr-1">
             Languages
@@ -690,142 +850,10 @@ export const PlayMeDiscoverHub: React.FC<PlayMeDiscoverHubProps> = ({
         )}
       </section>
 
-      {/* 3. Translucent Results Panel (Grid + List View + Save as Playlist) */}
-      <div ref={resultsRef} className="scroll-mt-24">
-        {(activeChips.length > 0 || searchQuery.trim() || aiSummary || isLoadingResults || isLoadingAi || resultsError) && (
-          <section className="rounded-3xl border border-white/12 bg-black/32 backdrop-blur-lg p-4 md:p-6 space-y-5 shadow-[0_16px_50px_rgba(0,0,0,0.35)]">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-4">
-              <div className="flex flex-wrap items-center gap-2 min-w-0">
-                <h3 className="text-sm md:text-base font-black text-white">
-                  {isLoadingAi
-                    ? 'AI is curating real tracks...'
-                    : aiSummary
-                      ? aiSummary
-                      : resultsLabel
-                        ? resultsLabel
-                        : 'Combined Discovery'}
-                </h3>
-                {!isLoadingResults && !isLoadingAi && results.length > 0 && (
-                  <span className="text-[10px] font-mono text-white/45 uppercase">
-                    {results.length} tracks
-                  </span>
-                )}
-                {activeChips.map(({ group, item }) => (
-                  <button
-                    key={`${group}_${item!.id}`}
-                    type="button"
-                    onClick={() => {
-                      if (group === 'moods') toggleId(setSelectedMoods, item!.id);
-                      else if (group === 'genres') toggleId(setSelectedGenres, item!.id);
-                      else if (group === 'listenWay') toggleId(setSelectedListenWay, item!.id);
-                      else toggleId(setSelectedPodcasts, item!.id);
-                    }}
-                    className="px-2.5 py-1 rounded-full bg-pink-500/25 border border-pink-400/45 text-[11px] font-bold text-pink-100 flex items-center gap-1 cursor-pointer hover:bg-rose-500/35"
-                  >
-                    <span className="flex items-center gap-1.5">
-                      <DiscoverCategoryIcon id={item!.id} size={12} className="text-pink-100" />
-                      <span>{item!.label}</span>
-                    </span>
-                    <X size={11} />
-                  </button>
-                ))}
-                {savedNotice && (
-                  <span className="text-[11px] font-bold text-emerald-300 bg-emerald-500/15 px-2.5 py-0.5 rounded-full">
-                    {savedNotice}
-                  </span>
-                )}
-              </div>
+      {/* 3. Translucent Results Panel moved to top for instant mobile UX */}
 
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                {/* Grid / List View Toggle */}
-                <div className="flex items-center bg-black/30 border border-white/10 rounded-full p-0.5">
-                  <button
-                    type="button"
-                    onClick={() => setResultsView('grid')}
-                    title="Grid view"
-                    className={`p-1.5 rounded-full cursor-pointer transition-colors ${resultsView === 'grid' ? 'bg-white/20 text-white' : 'text-white/45 hover:text-white'}`}
-                  >
-                    <LayoutGrid size={13} />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setResultsView('list')}
-                    title="List view"
-                    className={`p-1.5 rounded-full cursor-pointer transition-colors ${resultsView === 'list' ? 'bg-white/20 text-white' : 'text-white/45 hover:text-white'}`}
-                  >
-                    <List size={13} />
-                  </button>
-                </div>
-
-                {results.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => void handleSaveResultsAsPlaylist()}
-                    className="px-3 py-1.5 rounded-full bg-white/10 hover:bg-[#00f2ff]/20 border border-white/10 hover:border-[#00f2ff]/40 text-[11px] font-semibold text-white flex items-center gap-1 cursor-pointer transition-colors"
-                  >
-                    <ListPlus size={13} className="text-[#00f2ff]" /> Save Playlist
-                  </button>
-                )}
-
-                {(selectedMoods.length > 0 || selectedGenres.length > 0) && (
-                  <button
-                    type="button"
-                    onClick={handleSaveCombo}
-                    className="px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-[11px] font-semibold text-white flex items-center gap-1 cursor-pointer"
-                  >
-                    <Bookmark size={12} /> Save Combo
-                  </button>
-                )}
-
-                {results.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => playTrack(results[0], results)}
-                    className="px-4 py-1.5 rounded-full bg-gradient-to-r from-pink-500 to-purple-600 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer shadow-[0_0_18px_rgba(236,72,153,0.35)]"
-                  >
-                    <Play size={11} fill="currentColor" /> Play All
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={clearAllFilters}
-                  className="px-3 py-1.5 rounded-full bg-white/5 hover:bg-white/15 text-[11px] font-semibold text-white/70 hover:text-white cursor-pointer"
-                >
-                  Clear
-                </button>
-              </div>
-            </div>
-
-            {isLoadingResults || isLoadingAi ? (
-              <div className="py-14 text-center text-pink-400 flex flex-col items-center gap-2">
-                <Loader2 size={28} className="animate-spin" />
-                <p className="text-xs text-white/60">Finding real playable tracks...</p>
-              </div>
-            ) : resultsError ? (
-              <div className="p-4 rounded-2xl bg-rose-500/15 border border-rose-500/30 text-rose-200 text-xs flex items-center gap-2">
-                <AlertCircle size={16} />
-                <span>{resultsError}</span>
-              </div>
-            ) : results.length === 0 ? (
-              <p className="py-12 text-center text-xs text-white/50">
-                No matching results found. Try fewer filters or another search phrase.
-              </p>
-            ) : resultsView === 'grid' ? (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5">
-                {results.map((t) => renderGridTrackCard(t, results))}
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
-                {results.map((t, i) => renderListTrackRow(t, results, i))}
-              </div>
-            )}
-          </section>
-        )}
-      </div>
-
-      {/* 4. Moods & Activities (12) */}
-      <section className="space-y-3.5">
+      {/* 4. Moods & Activities (12) — hidden on mobile during active search for instant focus */}
+      <section className={`space-y-3.5 ${isActivelySearching ? 'hidden md:block' : ''}`}>
         <div className="flex items-center justify-between">
           <div>
             <h3 className="text-lg md:text-xl font-black text-white flex items-center gap-2">

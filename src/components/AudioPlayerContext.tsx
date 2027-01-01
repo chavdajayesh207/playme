@@ -976,6 +976,7 @@ export const AudioPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
   const ytPlayerRef = useRef<any>(null);
   const ytPlayInitPromiseRef = useRef<Promise<any> | null>(null);
+  const lastLoadedYtIdRef = useRef<string>('');
   const [isVideoMinimized, setIsVideoMinimized] = useState<boolean>(false);
   const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth < 768 : false
@@ -1358,6 +1359,7 @@ export const AudioPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
         console.log('[YouTube Player] Self-Healing: Resetting stale references during track synchronization.');
         ytPlayerRef.current = null;
         ytPlayInitPromiseRef.current = null;
+        lastLoadedYtIdRef.current = '';
       }
 
       if (audioRef.current) {
@@ -1394,10 +1396,12 @@ export const AudioPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
                 }
                 
                 const targetVideoId = currentTrackRef.current?.youtubeId || '';
-                if (currentVideoId !== targetVideoId && targetVideoId) {
+                const isNewVideo = Boolean(targetVideoId) && (targetVideoId !== lastLoadedYtIdRef.current || currentVideoId !== targetVideoId);
+                if (isNewVideo) {
+                  lastLoadedYtIdRef.current = targetVideoId;
                   player.loadVideoById({
                     videoId: targetVideoId,
-                    startSeconds: currentTime > 0 ? currentTime : 0,
+                    startSeconds: 0,
                   });
                 } else if (typeof player.playVideo === 'function') {
                   player.playVideo();
@@ -1425,8 +1429,14 @@ export const AudioPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
         }
       } else {
         try {
-          if (ytPlayerRef.current && typeof ytPlayerRef.current.pauseVideo === 'function') {
-            ytPlayerRef.current.pauseVideo();
+          const targetVideoId = currentTrackRef.current?.youtubeId || '';
+          if (ytPlayerRef.current) {
+            if (targetVideoId && targetVideoId !== lastLoadedYtIdRef.current && typeof ytPlayerRef.current.cueVideoById === 'function') {
+              lastLoadedYtIdRef.current = targetVideoId;
+              ytPlayerRef.current.cueVideoById({ videoId: targetVideoId, startSeconds: 0 });
+            } else if (typeof ytPlayerRef.current.pauseVideo === 'function') {
+              ytPlayerRef.current.pauseVideo();
+            }
           }
         } catch (_) {}
       }
@@ -1445,7 +1455,7 @@ export const AudioPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
         pauseAudio(audioRef.current);
       }
     }
-  }, [isPlaying, currentTrack?.id, currentTrack?.isYoutube, isYtFallbackActive, offlineSourceUrl]);
+  }, [isPlaying, currentTrack?.id, currentTrack?.youtubeId, currentTrack?.isYoutube, isYtFallbackActive, offlineSourceUrl]);
 
   // Periodic YouTube time tracking loop
   useEffect(() => {
@@ -1523,6 +1533,10 @@ export const AudioPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
     // Proactively reset fallback flag so that we always try our hardest to load the YouTube media stream first!
     if (track.isYoutube) {
       setIsYtFallbackActive(false);
+      // Force fresh video load whenever user selects a track
+      if (track.youtubeId && track.youtubeId !== lastLoadedYtIdRef.current) {
+        lastLoadedYtIdRef.current = '';
+      }
     }
     setCurrentTrack(track);
     setIsPlaying(true);
