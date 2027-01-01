@@ -27,6 +27,7 @@ function normalizeUrl(raw: string): string {
 
 export default function App() {
   const webViewRef = useRef<WebView>(null);
+  const lastBackPressRef = useRef<number>(0);
   const [serverUrl, setServerUrl] = useState<string>(DEFAULT_URL);
   const [draftUrl, setDraftUrl] = useState<string>(DEFAULT_URL);
   const [ready, setReady] = useState(false);
@@ -73,8 +74,22 @@ export default function App() {
   useEffect(() => {
     if (Platform.OS !== 'android') return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (canGoBack && webViewRef.current) {
-        webViewRef.current.goBack();
+      if (webViewRef.current) {
+        webViewRef.current.injectJavaScript(`
+          (function(){
+            try {
+              var handled = window.__playmeHandleBack ? Boolean(window.__playmeHandleBack()) : false;
+              if (!handled && window.ReactNativeWebView) {
+                window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'back-not-handled' }));
+              }
+            } catch (e) {
+              if (window.ReactNativeWebView) {
+                window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'back-not-handled' }));
+              }
+            }
+          })();
+          true;
+        `);
         return true;
       }
       return false;
@@ -169,6 +184,17 @@ export default function App() {
                 const payload = JSON.parse(event.nativeEvent.data || '{}');
                 if (payload.type === 'open-external' && typeof payload.url === 'string') {
                   Linking.openURL(payload.url).catch(() => {});
+                } else if (payload.type === 'back-not-handled') {
+                  if (canGoBack && webViewRef.current) {
+                    webViewRef.current.goBack();
+                  } else {
+                    const now = Date.now();
+                    if (now - lastBackPressRef.current < 2000) {
+                      BackHandler.exitApp();
+                    } else {
+                      lastBackPressRef.current = now;
+                    }
+                  }
                 }
               } catch {}
             }}

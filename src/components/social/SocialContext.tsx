@@ -152,7 +152,7 @@ interface SocialContextType {
   declineFriendRequest: (requestId: string) => Promise<void>;
   removeFriend: (userId: string) => Promise<void>;
   blockUser: (userId: string) => Promise<void>;
-  matchDeviceContacts: (contacts: Array<{ name?: string; email?: string; phone?: string }>) => Promise<ContactMatchResult>;
+  matchDeviceContacts: (contacts: Array<{ name?: string; email?: string; phone?: string }>, autoAdd?: boolean) => Promise<ContactMatchResult & { autoAddedCount?: number }>;
   createContactInvite: (contact: { name?: string; email?: string; phone?: string }) => Promise<{ inviteUrl: string; inviteCode: string }>;
   createDMChat: (userId: string) => Promise<string>;
   createGroupChat: (name: string, memberIds: string[]) => Promise<string>;
@@ -1128,12 +1128,16 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setDiscoverable((prev) => prev.filter((c) => c.id !== userId));
   }, []);
 
-  const matchDeviceContacts = useCallback(async (list: Array<{ name?: string; email?: string; phone?: string }>) => {
-    return apiFetch<ContactMatchResult>('/api/social/contacts/match', {
+  const matchDeviceContacts = useCallback(async (list: Array<{ name?: string; email?: string; phone?: string }>, autoAdd = true) => {
+    const result = await apiFetch<ContactMatchResult & { autoAddedCount?: number }>('/api/social/contacts/match', {
       method: 'POST',
-      body: JSON.stringify({ contacts: list }),
+      body: JSON.stringify({ contacts: list, autoAdd }),
     });
-  }, []);
+    if ((result.autoAddedCount || 0) > 0) {
+      await refreshSocial();
+    }
+    return result;
+  }, [refreshSocial]);
 
   const createContactInvite = useCallback(async (contact: { name?: string; email?: string; phone?: string }) => {
     const res = await apiFetch<{ id: string; inviteCode: string; inviteUrl: string; createdAt: string }>('/api/social/invites', {

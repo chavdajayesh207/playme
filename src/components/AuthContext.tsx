@@ -10,6 +10,7 @@ import {
 import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
 import { firebaseAuth, googleProvider, db, storage } from '../lib/firebase';
+import { runFullCloudBackup, runFullCloudRestore } from '../lib/cloudBackup';
 
 export interface UserProfile {
   uid: string;
@@ -100,9 +101,54 @@ const friendlyAuthError = (err: any): string => {
   return err?.message || 'Google sign-in failed. Please try again.';
 };
 
+const CACHED_USER_KEY = 'playme_cached_user';
+
+const persistTokenEverywhere = (token: string | null) => {
+  const w = typeof window !== 'undefined' ? (window as any) : null;
+  if (token) {
+    try { localStorage.setItem('playme_auth_token', token); } catch {}
+    try { w?.PlayMeNative?.saveAuthToken?.(token); } catch {}
+  } else {
+    try { localStorage.removeItem('playme_auth_token'); } catch {}
+    try { localStorage.removeItem(CACHED_USER_KEY); } catch {}
+    try { w?.PlayMeNative?.clearAuthToken?.(); } catch {}
+  }
+};
+
+const readStoredToken = (): string | null => {
+  try {
+    const ls = localStorage.getItem('playme_auth_token');
+    if (ls) return ls;
+  } catch {}
+  try {
+    const nativeToken = (window as any)?.PlayMeNative?.getAuthToken?.();
+    if (nativeToken && typeof nativeToken === 'string' && nativeToken.trim()) {
+      localStorage.setItem('playme_auth_token', nativeToken.trim());
+      return nativeToken.trim();
+    }
+  } catch {}
+  return null;
+};
+
+const cacheUserProfile = (profile: UserProfile | null) => {
+  try {
+    if (profile) localStorage.setItem(CACHED_USER_KEY, JSON.stringify(profile));
+    else localStorage.removeItem(CACHED_USER_KEY);
+  } catch {}
+};
+
+const readCachedUser = (): UserProfile | null => {
+  try {
+    const raw = localStorage.getItem(CACHED_USER_KEY);
+    return raw ? (JSON.parse(raw) as UserProfile) : null;
+  } catch {
+    return null;
+  }
+};
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [user, setUser] = useState<UserProfile | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [user, setUser] = useState<UserProfile | null>(() => readCachedUser());
+  const [loading, setLoading] = useState(() => !readCachedUser());
   const [showPremiumModal, setShowPremiumModal] = useState(false);
   const lastVerifiedTokenRef = useRef<string | null>(null);
 
@@ -143,11 +189,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           const data = await res.json();
           const profile = formatUserProfile({ ...data.user, provider: 'google' });
           lastVerifiedTokenRef.current = data.token;
-          localStorage.setItem('playme_auth_token', data.token);
-          window.dispatchEvent(new Event('playme-auth-token-updated'));
+          persistTokenEverywhere(data.token);
+          cacheUserProfile(profile);
           setUser(profile);
+          window.dispatchEvent(new Event('playme-auth-token-updated'));
           await syncProfileToLocalDB(profile);
           await syncToFirestore(profile);
+          runFullCloudRestore(profile.email, data.token, true).catch(() => {});
           return true;
         }
       } catch (err) {
@@ -157,7 +205,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
 
     const verifyStoredToken = async (showSpinner: boolean) => {
-      const token = localStorage.getItem('playme_auth_token');
+      const token = readStoredToken();
       if (!token) {
         lastVerifiedTokenRef.current = null;
         if (showSpinner) setLoading(false);
@@ -179,15 +227,45 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           const rawProfile = await res.json();
           const profile = formatUserProfile(rawProfile);
           lastVerifiedTokenRef.current = token;
+          persistTokenEverywhere(token);
+          cacheUserProfile(profile);
           setUser(profile);
           await syncProfileToLocalDB(profile);
-        } else if (res.status === 401 || res.status === 403 || res.status === 404) {
-          localStorage.removeItem('playme_auth_token');
-          lastVerifiedTokenRef.current = null;
-          setUser(null);
+          // Silently restore from cloud backup if Render restarted with an empty DB
+          runFullCloudRestore(profile.email, token, true).then((r) => {
+            if (r.restored) {
+              window.dispatchEvent(new Event('playme-auth-token-updated'));
+            }
+          }).catch(() => {});
+          // Keep session fresh seamlessly
+          fetch('/api/auth/refresh', {
+            method: 'POST',
+            headers: { 'Authorization': `Bearer ${token}` }
+          }).then(async (rf) => {
+            if (rf.ok) {
+              const d = await rf.json().catch(() => null);
+              if (d?.token) {
+                lastVerifiedTokenRef.current = d.token;
+                persistTokenEverywhere(d.token);
+              }
+            }
+          }).catch(() => {});
+        } else if (res.status === 401 || res.status === 404) {
+          // If server restarted and wiped users.json, silently re-issue JWT via active Firebase session!
+          if (firebaseAuth.currentUser) {
+            const recovered = await exchangeFirebaseToken(firebaseAuth.currentUser);
+            if (recovered) return;
+          }
+          // Only drop token on explicit 401/404 when Firebase cannot recover
+          if (res.status === 401) {
+            persistTokenEverywhere(null);
+            lastVerifiedTokenRef.current = null;
+            setUser(null);
+          }
         }
       } catch (err) {
-        console.warn('[Auth] Failed to verify session:', err);
+        // Keep cached user & token during offline/Render cold-start!
+        console.warn('[Auth] Failed to verify session (keeping cached login):', err);
       } finally {
         if (showSpinner) setLoading(false);
       }
@@ -209,7 +287,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     initSession();
 
     const onTokenUpdated = () => {
-      const token = localStorage.getItem('playme_auth_token');
+      const token = readStoredToken();
       if (!token) {
         lastVerifiedTokenRef.current = null;
         setUser(null);
@@ -219,15 +297,28 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
     window.addEventListener('playme-auth-token-updated', onTokenUpdated);
 
+    // Auto-backup when leaving/backgrounding the app so chats & library are always safe
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        const cached = readCachedUser();
+        const tok = readStoredToken();
+        if (cached?.email && tok) {
+          runFullCloudBackup(cached.email, tok).catch(() => {});
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
     // Auto-issue a server JWT when a user already has an active Firebase Google session without playme_auth_token
     const unsubFb = onAuthStateChanged(firebaseAuth, async (fbUser) => {
-      if (fbUser && !localStorage.getItem('playme_auth_token')) {
+      if (fbUser && !readStoredToken()) {
         await exchangeFirebaseToken(fbUser);
       }
     });
 
     return () => {
       window.removeEventListener('playme-auth-token-updated', onTokenUpdated);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       unsubFb();
     };
   }, []);
@@ -248,11 +339,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       const profile = formatUserProfile(data.user);
       lastVerifiedTokenRef.current = data.token;
-      localStorage.setItem('playme_auth_token', data.token);
+      persistTokenEverywhere(data.token);
+      cacheUserProfile(profile);
       setUser(profile);
       window.dispatchEvent(new Event('playme-auth-token-updated'));
       await syncProfileToLocalDB(profile);
       await syncToFirestore(profile); // <-- sync to Firestore for social search
+      runFullCloudRestore(profile.email, data.token, true).catch(() => {});
       return profile;
     } finally {
       setLoading(false);
@@ -311,11 +404,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       const profile = formatUserProfile({ ...data.user, provider: 'google' });
       lastVerifiedTokenRef.current = data.token;
-      localStorage.setItem('playme_auth_token', data.token);
+      persistTokenEverywhere(data.token);
+      cacheUserProfile(profile);
       setUser(profile);
       window.dispatchEvent(new Event('playme-auth-token-updated'));
       await syncProfileToLocalDB(profile);
       await syncToFirestore(profile);
+      runFullCloudRestore(profile.email, data.token, true).catch(() => {});
       return profile;
     } finally {
       setLoading(false);
@@ -338,11 +433,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       const profile = formatUserProfile(data.user);
       lastVerifiedTokenRef.current = data.token;
-      localStorage.setItem('playme_auth_token', data.token);
+      persistTokenEverywhere(data.token);
+      cacheUserProfile(profile);
       setUser(profile);
       window.dispatchEvent(new Event('playme-auth-token-updated'));
       await syncProfileToLocalDB(profile);
       await syncToFirestore(profile); // <-- sync to Firestore for social search
+      runFullCloudRestore(profile.email, data.token, true).catch(() => {});
       return profile;
     } finally {
       setLoading(false);
@@ -376,8 +473,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const logout = async (): Promise<void> => {
+    const cached = readCachedUser();
+    const tok = readStoredToken();
+    if (cached?.email && tok) {
+      await runFullCloudBackup(cached.email, tok).catch(() => {});
+    }
     lastVerifiedTokenRef.current = null;
-    localStorage.removeItem('playme_auth_token');
+    persistTokenEverywhere(null);
     localStorage.removeItem('playme_google_uid');
     localStorage.removeItem('playme_auth_provider');
     await signOut(firebaseAuth).catch(() => {});

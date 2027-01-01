@@ -8,6 +8,7 @@ import {
 import { useAuth } from './AuthContext';
 import { LegalModal } from './LegalModal';
 import { Logo } from './Logo';
+import { getLastBackupTimestamp, runFullCloudBackup, runFullCloudRestore } from '../lib/cloudBackup';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -28,6 +29,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
   const [editingLabel, setEditingLabel] = useState('');
   const [confirmSignOutAll, setConfirmSignOutAll] = useState(false);
   const [updateCheckStatus, setUpdateCheckStatus] = useState<string | null>(null);
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [backupNotice, setBackupNotice] = useState<string | null>(null);
+  const [lastBackupAt, setLastBackupAt] = useState<string | null>(() => getLastBackupTimestamp());
 
   const showSessionNotice = (msg: string) => {
     setSessionsNotice(msg);
@@ -594,6 +598,73 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                             </button>
                           </div>
                         </div>
+                      )}
+                    </div>
+
+                    {/* Cloud Backup & Restore */}
+                    <div className="bg-white/[0.03] border border-white/10 p-5 rounded-2xl space-y-3">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div>
+                          <p className="text-white font-bold text-sm">Cloud Backup &amp; Restore</p>
+                          <p className="text-xs text-white/45 mt-0.5">
+                            {lastBackupAt
+                              ? `Last backup: ${new Date(lastBackupAt).toLocaleString()}`
+                              : 'Auto-backs up your chats, friends, playlists & favorites across devices.'}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            disabled={backupBusy}
+                            onClick={async () => {
+                              const token = localStorage.getItem('playme_auth_token');
+                              if (!user?.email || !token) return;
+                              setBackupBusy(true);
+                              setBackupNotice(null);
+                              try {
+                                const ts = await runFullCloudBackup(user.email, token);
+                                if (ts) {
+                                  setLastBackupAt(ts);
+                                  setBackupNotice('Backup saved safely to cloud!');
+                                } else {
+                                  setBackupNotice('Nothing to back up yet.');
+                                }
+                              } finally {
+                                setBackupBusy(false);
+                              }
+                            }}
+                            className="px-3.5 py-2 rounded-xl bg-[#00f2ff]/15 hover:bg-[#00f2ff]/25 border border-[#00f2ff]/30 text-[#00f2ff] text-xs font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            {backupBusy ? 'Working…' : 'Backup Now'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={backupBusy}
+                            onClick={async () => {
+                              const token = localStorage.getItem('playme_auth_token');
+                              if (!user?.email || !token) return;
+                              setBackupBusy(true);
+                              setBackupNotice(null);
+                              try {
+                                const res = await runFullCloudRestore(user.email, token, false);
+                                if (res.restored) {
+                                  window.dispatchEvent(new Event('playme-auth-token-updated'));
+                                  setBackupNotice(`Restored ${res.friends} friends, ${res.chats} chats, ${res.messages} messages & ${res.playlists} playlists!`);
+                                } else {
+                                  setBackupNotice('No cloud backup found to restore yet.');
+                                }
+                              } finally {
+                                setBackupBusy(false);
+                              }
+                            }}
+                            className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            Restore Backup
+                          </button>
+                        </div>
+                      </div>
+                      {backupNotice && (
+                        <p className="text-xs text-emerald-300 font-medium">{backupNotice}</p>
                       )}
                     </div>
 

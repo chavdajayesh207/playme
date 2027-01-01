@@ -51,7 +51,7 @@ interface MavFarmViewProps {
 
 export const MavFarmView: React.FC<MavFarmViewProps> = ({ onAuthClick, onProfileClick, onToggleLayout }) => {
   const { user, logout, isSubscribed, setShowPremiumModal } = useAuth();
-  const { totalUnread, friendRequests, toast, dismissToast, openChatRequested, clearOpenChatRequested, requestOpenChat, me: socialMe, activeRoom, roomMinimized, setRoomMinimized } = useSocial();
+  const { totalUnread, friendRequests, toast, dismissToast, openChatRequested, clearOpenChatRequested, requestOpenChat, me: socialMe, activeRoom, roomMinimized, setRoomMinimized, activeChatId, setActiveChatId } = useSocial();
   const {
     currentTrack,
     isPlaying,
@@ -702,6 +702,8 @@ export const MavFarmView: React.FC<MavFarmViewProps> = ({ onAuthClick, onProfile
     }
   }, [currentTrack, isPlaying]);
 
+  const tabHistoryRef = useRef<TabletTab[]>([]);
+
   const handleTabChange = (tab: TabletTab) => {
     if (tab === activeTab) {
       // Force scroll reset if clicking the active tab again
@@ -711,10 +713,80 @@ export const MavFarmView: React.FC<MavFarmViewProps> = ({ onAuthClick, onProfile
       } else if (otherTabsScrollRef.current) {
         otherTabsScrollRef.current.scrollTo({ top: 0, behavior: 'smooth' });
       }
+      return;
+    }
+    const prev = activeTab;
+    const stack = tabHistoryRef.current;
+    if (stack[stack.length - 1] !== prev) {
+      stack.push(prev);
+      if (stack.length > 20) stack.shift();
     }
     setActiveTab(tab);
     setIsHomeTabActive(tab === TabletTab.HOME);
   };
+
+  // Android hardware Back button handler — closes overlays, backs out of chat threads, pops tabs before exiting
+  useEffect(() => {
+    (window as any).__playmeHandleBack = (): boolean => {
+      if (isSettingsOpen) {
+        setIsSettingsOpen(false);
+        return true;
+      }
+      if (showQueueDrawer) {
+        setShowQueueDrawer(false);
+        return true;
+      }
+      if (showNotifications) {
+        setShowNotifications(false);
+        return true;
+      }
+      if (activeRoom && !roomMinimized) {
+        setRoomMinimized(true);
+        return true;
+      }
+      if (lyricMode !== 'off') {
+        setLyricMode('off');
+        return true;
+      }
+      if (activeTab === TabletTab.SOCIAL_CHAT && activeChatId) {
+        setActiveChatId(null);
+        return true;
+      }
+      if (showDashboard && activeTab === TabletTab.HOME) {
+        setShowDashboard(false);
+        return true;
+      }
+      if (tabHistoryRef.current.length > 0) {
+        const prev = tabHistoryRef.current.pop()!;
+        setActiveTab(prev);
+        setIsHomeTabActive(prev === TabletTab.HOME);
+        return true;
+      }
+      if (activeTab !== TabletTab.HOME) {
+        setActiveTab(TabletTab.HOME);
+        setIsHomeTabActive(true);
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      delete (window as any).__playmeHandleBack;
+    };
+  }, [
+    isSettingsOpen,
+    showQueueDrawer,
+    showNotifications,
+    activeRoom,
+    roomMinimized,
+    lyricMode,
+    activeTab,
+    activeChatId,
+    showDashboard,
+    setActiveChatId,
+    setRoomMinimized,
+    setIsHomeTabActive,
+    setShowDashboard,
+  ]);
 
   useEffect(() => {
     setIsHomeTabActive(activeTab === TabletTab.HOME);

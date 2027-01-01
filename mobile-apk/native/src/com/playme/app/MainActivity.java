@@ -9,14 +9,17 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
+import android.os.Binder;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.provider.ContactsContract;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
@@ -44,17 +47,25 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 public class MainActivity extends Activity {
     private static final String PREFS_NAME = "playme_apk_prefs";
     private static final String KEY_SERVER_URL = "server_url_v3";
+    private static final String KEY_AUTH_TOKEN = "playme_auth_token_backup";
     private static final String DEFAULT_URL = "https://playme-gwl6.onrender.com";
     private boolean hadMainFrameError = false;
     private static final int REQ_FILE_CHOOSER = 1001;
     private static final int REQ_PERMISSIONS = 1002;
     private static final int REQ_WEB_MEDIA_PERM = 1003;
+    private static final int REQ_CONTACTS_PERM = 1004;
+    private long lastBackPressMs = 0L;
 
     private FrameLayout rootLayout;
     private WebView webView;
@@ -81,14 +92,157 @@ public class MainActivity extends Activity {
                 public void run() {
                     try {
                         String target = (url != null && url.startsWith("http")) ? url : (getServerUrl() + "/?google_bridge=1");
-                        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(target));
-                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                        startActivity(intent);
+                        // Chrome Custom Tab in-app bottom-sheet popup (no leaving PlayMe, Google-compliant!)
+                        Intent customTab = new Intent(Intent.ACTION_VIEW, Uri.parse(target));
+                        Bundle extras = new Bundle();
+                        extras.putBinder("android.support.customtabs.extra.SESSION", new Binder());
+                        customTab.putExtras(extras);
+                        customTab.putExtra("android.support.customtabs.extra.TOOLBAR_COLOR", Color.parseColor("#05070c"));
+                        customTab.putExtra("android.support.customtabs.extra.ENABLE_URLBAR_HIDING", true);
+                        customTab.putExtra("androidx.browser.customtabs.extra.COLOR_SCHEME", 2);
+                        int sheetHeight = Math.round(getResources().getDisplayMetrics().heightPixels * 0.78f);
+                        customTab.putExtra("androidx.browser.customtabs.extra.INITIAL_ACTIVITY_HEIGHT_PX", sheetHeight);
+                        customTab.putExtra("androidx.browser.customtabs.extra.ACTIVITY_HEIGHT_RESIZE_BEHAVIOR", 1);
+                        customTab.putExtra("android.support.customtabs.extra.SHOW_TITLE", false);
+                        customTab.setPackage("com.android.chrome");
+                        try {
+                            startActivity(customTab);
+                        } catch (Exception chromeMissing) {
+                            customTab.setPackage(null);
+                            startActivity(customTab);
+                        }
                     } catch (Exception e) {
-                        Toast.makeText(MainActivity.this, "Could not open browser for Google sign-in", Toast.LENGTH_SHORT).show();
+                        Toast.makeText(MainActivity.this, "Could not open Google sign-in sheet", Toast.LENGTH_SHORT).show();
                     }
                 }
             });
+        }
+
+        @JavascriptInterface
+        public void saveAuthToken(final String token) {
+            if (token != null && !token.trim().isEmpty()) {
+                prefs.edit().putString(KEY_AUTH_TOKEN, token.trim()).apply();
+            }
+        }
+
+        @JavascriptInterface
+        public String getAuthToken() {
+            return prefs.getString(KEY_AUTH_TOKEN, "");
+        }
+
+        @JavascriptInterface
+        public void clearAuthToken() {
+            prefs.edit().remove(KEY_AUTH_TOKEN).apply();
+        }
+
+        @JavascriptInterface
+        public boolean hasContactsPermission() {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true;
+            return checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED;
+        }
+
+        @JavascriptInterface
+        public void requestContactsPermission() {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+                            checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+                        requestPermissions(new String[]{Manifest.permission.READ_CONTACTS}, REQ_CONTACTS_PERM);
+                    } else {
+                        notifyContactsPermissionReady();
+                    }
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public String getDeviceContacts() {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+                    checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+                return "[]";
+            }
+            Map<String, JSONObject> byKey = new HashMap<>();
+            Cursor phoneCursor = null;
+            try {
+                phoneCursor = getContentResolver().query(
+                        ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                        new String[]{
+                                ContactsContract.CommonDataKinds.Phone.CONTACT_ID,
+                                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                                ContactsContract.CommonDataKinds.Phone.NUMBER
+                        },
+                        null, null, null
+                );
+                if (phoneCursor != null) {
+                    int idIdx = phoneCursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.CONTACT_ID);
+                    int nameIdx = phoneCursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME);
+                    int numIdx = phoneCursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER);
+                    while (phoneCursor.moveToNext() && byKey.size() < 1000) {
+                        String id = idIdx >= 0 ? phoneCursor.getString(idIdx) : "";
+                        String name = nameIdx >= 0 ? phoneCursor.getString(nameIdx) : "";
+                        String phone = numIdx >= 0 ? phoneCursor.getString(numIdx) : "";
+                        if (phone == null || phone.trim().isEmpty()) continue;
+                        String key = (id != null && !id.isEmpty()) ? ("id:" + id) : ("ph:" + phone.replaceAll("\\D", ""));
+                        if (!byKey.containsKey(key)) {
+                            JSONObject obj = new JSONObject();
+                            obj.put("name", name != null ? name.trim() : "");
+                            obj.put("phone", phone.trim());
+                            obj.put("email", "");
+                            byKey.put(key, obj);
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            } finally {
+                if (phoneCursor != null) phoneCursor.close();
+            }
+
+            Cursor emailCursor = null;
+            try {
+                emailCursor = getContentResolver().query(
+                        ContactsContract.CommonDataKinds.Email.CONTENT_URI,
+                        new String[]{
+                                ContactsContract.CommonDataKinds.Email.CONTACT_ID,
+                                ContactsContract.CommonDataKinds.Email.DISPLAY_NAME,
+                                ContactsContract.CommonDataKinds.Email.ADDRESS
+                        },
+                        null, null, null
+                );
+                if (emailCursor != null) {
+                    int idIdx = emailCursor.getColumnIndex(ContactsContract.CommonDataKinds.Email.CONTACT_ID);
+                    int nameIdx = emailCursor.getColumnIndex(ContactsContract.CommonDataKinds.Email.DISPLAY_NAME);
+                    int emailIdx = emailCursor.getColumnIndex(ContactsContract.CommonDataKinds.Email.ADDRESS);
+                    while (emailCursor.moveToNext() && byKey.size() < 1000) {
+                        String id = idIdx >= 0 ? emailCursor.getString(idIdx) : "";
+                        String name = nameIdx >= 0 ? emailCursor.getString(nameIdx) : "";
+                        String email = emailIdx >= 0 ? emailCursor.getString(emailIdx) : "";
+                        if (email == null || email.trim().isEmpty()) continue;
+                        String key = (id != null && !id.isEmpty()) ? ("id:" + id) : ("em:" + email.trim().toLowerCase());
+                        JSONObject existing = byKey.get(key);
+                        if (existing != null) {
+                            if (existing.optString("email", "").isEmpty()) {
+                                existing.put("email", email.trim().toLowerCase());
+                            }
+                        } else {
+                            JSONObject obj = new JSONObject();
+                            obj.put("name", name != null ? name.trim() : "");
+                            obj.put("phone", "");
+                            obj.put("email", email.trim().toLowerCase());
+                            byKey.put(key, obj);
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            } finally {
+                if (emailCursor != null) emailCursor.close();
+            }
+
+            JSONArray arr = new JSONArray();
+            for (JSONObject o : byKey.values()) {
+                arr.put(o);
+            }
+            return arr.toString();
         }
 
         @JavascriptInterface
@@ -200,6 +354,7 @@ public class MainActivity extends Activity {
         if (pendingAuthToken == null || webView == null) return;
         final String token = pendingAuthToken;
         pendingAuthToken = null;
+        prefs.edit().putString(KEY_AUTH_TOKEN, token).apply();
         final String escaped = token.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "").replace("\r", "");
         final String js = "try{"
                 + "localStorage.setItem('playme_auth_token','" + escaped + "');"
@@ -211,6 +366,29 @@ public class MainActivity extends Activity {
             public void run() {
                 webView.evaluateJavascript(js, null);
                 Toast.makeText(MainActivity.this, "Signed in to PlayMe!", Toast.LENGTH_SHORT).show();
+            }
+        });
+    }
+
+    private void restoreSavedAuthTokenIfMissing() {
+        final String saved = prefs.getString(KEY_AUTH_TOKEN, "");
+        if (saved == null || saved.trim().isEmpty() || webView == null) return;
+        final String escaped = saved.trim().replace("\\", "\\\\").replace("'", "\\'").replace("\n", "").replace("\r", "");
+        final String js = "try{"
+                + "if(!localStorage.getItem('playme_auth_token')){"
+                + "localStorage.setItem('playme_auth_token','" + escaped + "');"
+                + "window.dispatchEvent(new Event('playme-auth-token-updated'));"
+                + "}"
+                + "}catch(e){}";
+        webView.evaluateJavascript(js, null);
+    }
+
+    private void notifyContactsPermissionReady() {
+        if (webView == null) return;
+        webView.post(new Runnable() {
+            @Override
+            public void run() {
+                webView.evaluateJavascript("try{window.dispatchEvent(new Event('playme-contacts-permission-granted'));}catch(e){}", null);
             }
         });
     }
@@ -234,7 +412,7 @@ public class MainActivity extends Activity {
 
         String ua = settings.getUserAgentString();
         if (ua != null && !ua.contains("PlayMeAPK")) {
-            settings.setUserAgentString(ua.replace("; wv", "") + " PlayMeAPK/5.5.1");
+            settings.setUserAgentString(ua.replace("; wv", "") + " PlayMeAPK/5.5.2");
         }
 
         wv.addJavascriptInterface(new PlayMeNativeBridge(), "PlayMeNative");
@@ -299,6 +477,8 @@ public class MainActivity extends Activity {
                     webView.setVisibility(View.VISIBLE);
                     if (pendingAuthToken != null) {
                         injectPendingAuthToken(false);
+                    } else {
+                        restoreSavedAuthTokenIfMissing();
                     }
                 }
             }
@@ -545,7 +725,8 @@ public class MainActivity extends Activity {
         List<String> perms = new ArrayList<>();
         String[] base = {
                 Manifest.permission.CAMERA,
-                Manifest.permission.RECORD_AUDIO
+                Manifest.permission.RECORD_AUDIO,
+                Manifest.permission.READ_CONTACTS
         };
         for (String p : base) {
             if (checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) perms.add(p);
@@ -574,6 +755,11 @@ public class MainActivity extends Activity {
                 pendingWebPermissionRequest.grant(pendingWebPermissionRequest.getResources());
             } catch (Exception ignored) { }
             pendingWebPermissionRequest = null;
+        }
+        if (requestCode == REQ_CONTACTS_PERM) {
+            if (grantResults != null && grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                notifyContactsPermissionReady();
+            }
         }
     }
 
@@ -604,8 +790,26 @@ public class MainActivity extends Activity {
             webView.getWebChromeClient().onHideCustomView();
             return;
         }
-        if (webView.canGoBack()) {
-            webView.goBack();
+        if (webView != null) {
+            webView.evaluateJavascript(
+                    "(function(){try{return window.__playmeHandleBack ? Boolean(window.__playmeHandleBack()) : false;}catch(e){return false;}})();",
+                    value -> {
+                        if ("true".equals(value)) {
+                            return;
+                        }
+                        if (webView.canGoBack()) {
+                            webView.goBack();
+                            return;
+                        }
+                        long now = System.currentTimeMillis();
+                        if (now - lastBackPressMs < 2000L) {
+                            MainActivity.super.onBackPressed();
+                        } else {
+                            lastBackPressMs = now;
+                            Toast.makeText(MainActivity.this, "Press back again to exit", Toast.LENGTH_SHORT).show();
+                        }
+                    }
+            );
             return;
         }
         super.onBackPressed();

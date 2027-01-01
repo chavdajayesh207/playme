@@ -209,10 +209,73 @@ export const SocialPeoplePage: React.FC = () => {
     }
   };
 
-  // Permission-gated device contact picker
+  const runNativeContactAutoSync = async (silent = false) => {
+    const native = (window as any).PlayMeNative;
+    if (!native?.getDeviceContacts) return false;
+    setSyncingContacts(true);
+    try {
+      const rawJson = native.getDeviceContacts();
+      const parsed = JSON.parse(rawJson || '[]');
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        const result = await matchDeviceContacts(parsed, true);
+        setMatchResult(result);
+        setContactPermissionGranted(true);
+        const added = result.autoAddedCount || 0;
+        if (!silent || added > 0) {
+          flash(
+            added > 0
+              ? `Added ${added} new PlayMe friend${added > 1 ? 's' : ''} from your contacts`
+              : `Contacts synced · ${result.matched.length} on PlayMe`
+          );
+        }
+      } else if (!silent) {
+        flash('No phone or email contacts found on device');
+      }
+      return true;
+    } catch {
+      if (!silent) flash('Could not sync device contacts');
+      return false;
+    } finally {
+      setSyncingContacts(false);
+    }
+  };
+
+  // Automatically sync & auto-add PlayMe friends when Android READ_CONTACTS is already granted
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    const native = (window as any).PlayMeNative;
+    if (native?.hasContactsPermission?.()) {
+      runNativeContactAutoSync(true);
+    }
+    const onGranted = () => {
+      runNativeContactAutoSync(false);
+    };
+    window.addEventListener('playme-contacts-permission-granted', onGranted);
+    return () => window.removeEventListener('playme-contacts-permission-granted', onGranted);
+  }, [isAuthenticated]);
+
+  const handleSyncButtonClick = () => {
+    const native = (window as any).PlayMeNative;
+    if (native?.requestContactsPermission) {
+      if (native.hasContactsPermission?.()) {
+        runNativeContactAutoSync(false);
+      } else {
+        native.requestContactsPermission();
+      }
+      return;
+    }
+    setShowPermissionModal(true);
+  };
+
+  // Permission-gated device contact picker (web/desktop fallback)
   const handleAllowContacts = async () => {
     setShowPermissionModal(false);
     setContactPermissionGranted(true);
+    const native = (window as any).PlayMeNative;
+    if (native?.requestContactsPermission) {
+      native.requestContactsPermission();
+      return;
+    }
     const navAny = navigator as any;
     if (navAny.contacts?.select) {
       setSyncingContacts(true);
@@ -224,9 +287,14 @@ export const SocialPeoplePage: React.FC = () => {
           phone: c.tel?.[0] || '',
         }));
         if (normalized.length > 0) {
-          const result = await matchDeviceContacts(normalized);
+          const result = await matchDeviceContacts(normalized, true);
           setMatchResult(result);
-          flash(`Scanned ${normalized.length} contacts · ${result.matched.length} on PlayMe`);
+          const added = result.autoAddedCount || 0;
+          flash(
+            added > 0
+              ? `Added ${added} new PlayMe friend${added > 1 ? 's' : ''} automatically`
+              : `Scanned ${normalized.length} contacts · ${result.matched.length} on PlayMe`
+          );
         }
       } catch {
         flash('Contact access cancelled or unsupported on this device');
@@ -234,7 +302,7 @@ export const SocialPeoplePage: React.FC = () => {
         setSyncingContacts(false);
       }
     } else {
-      flash('Permission granted — import a .vcf/.csv file or enter a contact email/phone below.');
+      contactFileRef.current?.click();
     }
   };
 
@@ -413,12 +481,14 @@ export const SocialPeoplePage: React.FC = () => {
             <div className="flex items-center justify-between mb-3">
               <h2 className="text-white text-[20px] font-bold tracking-tight">Contacts & Friends</h2>
               <button
-                onClick={() => setShowPermissionModal(true)}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-pink-500/20 to-purple-600/20 hover:from-pink-500/35 hover:to-purple-600/35 border border-pink-500/30 text-pink-200 text-[12px] font-bold transition-all"
+                onClick={handleSyncButtonClick}
+                disabled={syncingContacts}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-pink-500/20 to-purple-600/20 hover:from-pink-500/35 hover:to-purple-600/35 border border-pink-500/30 text-pink-200 text-[12px] font-bold transition-all disabled:opacity-50"
               >
-                <Contact size={14} />
-                Sync Device Contacts
+                {syncingContacts ? <Loader2 size={14} className="animate-spin" /> : <Contact size={14} />}
+                {syncingContacts ? 'Syncing...' : 'Sync Device Contacts'}
               </button>
+              <input ref={contactFileRef} type="file" accept=".vcf,.csv" className="hidden" onChange={handleContactFileImport} />
             </div>
 
             <div className="flex items-center gap-2 bg-white/[0.06] border border-white/10 focus-within:border-pink-500/35 rounded-xl px-3 py-2.5 transition-colors">
@@ -434,100 +504,40 @@ export const SocialPeoplePage: React.FC = () => {
             </div>
           </div>
 
-          {/* Post-Permission Device Contact Tools */}
-          {contactPermissionGranted && (
-            <div className="bg-purple-500/5 border border-purple-500/20 rounded-2xl p-4 space-y-3">
+          {/* Clean compact invite list shown ONLY when unmatched contacts exist after a sync */}
+          {matchResult && matchResult.unmatched.length > 0 && (
+            <div className="bg-purple-500/5 border border-purple-500/15 rounded-2xl p-3.5 space-y-2">
               <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <ShieldCheck size={16} className="text-emerald-400" />
-                  <span className="text-white font-semibold text-[13px]">Device Contact Discovery Active</span>
-                </div>
+                <p className="text-[11px] font-bold uppercase tracking-widest text-white/50">
+                  Invite to PlayMe ({matchResult.unmatched.length})
+                </p>
                 <button
-                  onClick={() => contactFileRef.current?.click()}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-white/85 text-[11px] font-semibold"
+                  onClick={() => setMatchResult(null)}
+                  className="text-white/40 hover:text-white p-1 rounded-lg"
+                  aria-label="Dismiss"
                 >
-                  <Upload size={13} />
-                  Import .vcf / .csv
-                </button>
-                <input ref={contactFileRef} type="file" accept=".vcf,.csv" className="hidden" onChange={handleContactFileImport} />
-              </div>
-
-              <div className="flex gap-2">
-                <input
-                  value={manualEmailOrPhone}
-                  onChange={(e) => setManualEmailOrPhone(e.target.value)}
-                  placeholder="Enter a contact's email or phone to find or invite..."
-                  className="flex-1 bg-white/[0.06] border border-white/10 rounded-xl px-3 py-2 text-[12px] text-white placeholder-white/30 outline-none"
-                />
-                <button
-                  onClick={handleManualContactLookup}
-                  disabled={syncingContacts || !manualEmailOrPhone.trim()}
-                  className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-pink-500 to-purple-600 disabled:opacity-40 text-white text-[12px] font-bold flex items-center gap-1.5"
-                >
-                  {syncingContacts ? <Loader2 size={13} className="animate-spin" /> : <Search size={13} />}
-                  Find
+                  <X size={13} />
                 </button>
               </div>
-
-              {matchResult && (
-                <div className="space-y-3 pt-2">
-                  {matchResult.matched.length > 0 && (
-                    <div>
-                      <p className="text-[11px] font-bold uppercase tracking-widest text-emerald-400 mb-2">
-                        On PlayMe ({matchResult.matched.length})
-                      </p>
-                      <div className="space-y-2">
-                        {matchResult.matched.map((m) => (
-                          <PersonCard
-                            key={m.user.id}
-                            user={m.user}
-                            variant={m.friendshipStatus === 'accepted' ? 'friend' : 'suggestion'}
-                            added={m.friendshipStatus === 'pending' || outgoingSet.has(m.user.id)}
-                            onMessage={() => handleOpenMessage(m.user.id)}
-                            onAdd={() => handleAddFriend(m.user.id)}
-                          />
-                        ))}
+              <div className="space-y-1.5 max-h-40 overflow-y-auto custom-scrollbar">
+                {matchResult.unmatched.map((c, idx) => {
+                  const key = c.email || c.phone || String(idx);
+                  return (
+                    <div key={key} className="flex items-center gap-3 px-3 py-2 rounded-xl bg-white/[0.04] border border-white/[0.06]">
+                      <div className="flex-1 min-w-0">
+                        <p className="text-white text-[12px] font-medium truncate">{c.name}</p>
+                        <p className="text-white/40 text-[11px] truncate">{c.email || c.phone}</p>
                       </div>
+                      <button
+                        onClick={() => handleInviteContact(c, key)}
+                        className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-pink-500/20 hover:bg-pink-500/30 border border-pink-500/30 text-pink-300 text-[11px] font-bold"
+                      >
+                        {copiedInviteKey === key ? <><Check size={11} /> Copied</> : <><Copy size={11} /> Invite</>}
+                      </button>
                     </div>
-                  )}
-
-                  {matchResult.unmatched.length > 0 && (
-                    <div>
-                      <p className="text-[11px] font-bold uppercase tracking-widest text-white/45 mb-2">
-                        Invite to PlayMe ({matchResult.unmatched.length})
-                      </p>
-                      <div className="space-y-1.5 max-h-48 overflow-y-auto custom-scrollbar">
-                        {matchResult.unmatched.map((c, idx) => {
-                          const key = c.email || c.phone || String(idx);
-                          return (
-                            <div key={key} className="flex items-center gap-3 px-3 py-2 rounded-xl bg-white/[0.04] border border-white/[0.06]">
-                              <div className="flex-1 min-w-0">
-                                <p className="text-white text-[12px] font-medium truncate">{c.name}</p>
-                                <p className="text-white/40 text-[11px] truncate">{c.email || c.phone}</p>
-                              </div>
-                              {c.email && (
-                                <a
-                                  href={`mailto:${encodeURIComponent(c.email)}?subject=${encodeURIComponent('Join me on PlayMe')}&body=${encodeURIComponent('Let\'s chat and share music on PlayMe!')}`}
-                                  className="p-1.5 rounded-lg bg-white/[0.05] hover:bg-white/10 text-white/60 hover:text-white"
-                                  title="Send email invite"
-                                >
-                                  <Mail size={13} />
-                                </a>
-                              )}
-                              <button
-                                onClick={() => handleInviteContact(c, key)}
-                                className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-pink-500/20 hover:bg-pink-500/30 border border-pink-500/30 text-pink-300 text-[11px] font-bold"
-                              >
-                                {copiedInviteKey === key ? <><Check size={11} /> Copied</> : <><Copy size={11} /> Invite</>}
-                              </button>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
+                  );
+                })}
+              </div>
             </div>
           )}
 

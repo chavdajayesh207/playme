@@ -2,7 +2,7 @@
   "expo": {
     "name": "PlayMe",
     "slug": "playme-app",
-    "version": "5.5.1",
+    "version": "5.5.2",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "scheme": "playme",
@@ -15,7 +15,7 @@
     },
     "android": {
       "package": "com.playme.app",
-      "versionCode": 5,
+      "versionCode": 6,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#05070c"
@@ -30,7 +30,8 @@
         "READ_MEDIA_IMAGES",
         "READ_MEDIA_VIDEO",
         "READ_MEDIA_AUDIO",
-        "POST_NOTIFICATIONS"
+        "POST_NOTIFICATIONS",
+        "READ_CONTACTS"
       ]
     },
     "ios": {

@@ -674,6 +674,37 @@ class SocialDb {
     return { id: row.id, userA: row.user_a, userB: row.user_b, status: action };
   }
 
+  public autoAddFriend(userId: string, otherUserId: string): { id: string; status: string; newlyAdded: boolean } {
+    if (userId === otherUserId) {
+      return { id: "", status: "self", newlyAdded: false };
+    }
+    const target = this.db.prepare("SELECT user_id FROM social_profiles WHERE user_id = ?").get(otherUserId);
+    if (!target) {
+      return { id: "", status: "missing", newlyAdded: false };
+    }
+    const [a, b] = this.pairKey(userId, otherUserId);
+    const now = new Date().toISOString();
+    const existing = this.db.prepare("SELECT * FROM friendships WHERE user_a = ? AND user_b = ?").get(a, b) as any;
+    if (existing) {
+      if (existing.status === "blocked") {
+        return { id: existing.id, status: "blocked", newlyAdded: false };
+      }
+      if (existing.status === "accepted") {
+        return { id: existing.id, status: "accepted", newlyAdded: false };
+      }
+      this.db.prepare("UPDATE friendships SET status = 'accepted', updated_at = ? WHERE id = ?").run(now, existing.id);
+      return { id: existing.id, status: "accepted", newlyAdded: true };
+    }
+    const id = crypto.randomUUID();
+    this.db
+      .prepare(`
+        INSERT INTO friendships (id, user_a, user_b, requested_by, status, created_at, updated_at)
+        VALUES (?, ?, ?, ?, 'accepted', ?, ?)
+      `)
+      .run(id, a, b, userId, now, now);
+    return { id, status: "accepted", newlyAdded: true };
+  }
+
   public removeFriendship(userId: string, otherUserId: string): boolean {
     const [a, b] = this.pairKey(userId, otherUserId);
     const res = this.db.prepare("DELETE FROM friendships WHERE user_a = ? AND user_b = ?").run(a, b);
@@ -1934,6 +1965,210 @@ class SocialDb {
       return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
     });
     return result;
+  }
+
+  // ─── Backup & Restore (survives server restarts / new devices) ─────────────
+
+  public exportUserBackup(userId: string): {
+    friends: Array<{ userId: string; email?: string; displayName?: string; username?: string; avatarUrl?: string | null; phoneNumber?: string | null }>;
+    chats: Array<{
+      id: string;
+      type: "dm" | "group";
+      name?: string | null;
+      avatarUrl?: string | null;
+      createdBy: string;
+      createdAt: string;
+      updatedAt: string;
+      members: Array<{ userId: string; email?: string; displayName?: string; username?: string; avatarUrl?: string | null; role: string }>;
+    }>;
+    messagesByChat: Record<string, any[]>;
+  } {
+    const friendsRaw = this.listFriends(userId, new Set());
+    const friends = friendsRaw.map((f) => ({
+      userId: f.id,
+      email: f.email,
+      displayName: f.displayName,
+      username: f.username,
+      avatarUrl: f.avatarUrl,
+      phoneNumber: f.phoneNumber,
+    }));
+
+    const chatRows = this.db
+      .prepare(`
+        SELECT c.* FROM chats c
+        JOIN chat_members cm ON cm.chat_id = c.id
+        WHERE cm.user_id = ?
+        ORDER BY c.updated_at DESC
+        LIMIT 100
+      `)
+      .all(userId) as any[];
+
+    const chats: any[] = [];
+    const messagesByChat: Record<string, any[]> = {};
+
+    for (const c of chatRows) {
+      const mRows = this.db
+        .prepare(`
+          SELECT cm.user_id, cm.role, sp.email, sp.display_name, sp.username, sp.avatar_url
+          FROM chat_members cm
+          LEFT JOIN social_profiles sp ON sp.user_id = cm.user_id
+          WHERE cm.chat_id = ?
+        `)
+        .all(c.id) as any[];
+
+      chats.push({
+        id: c.id,
+        type: c.type,
+        name: c.name || null,
+        avatarUrl: c.avatar_url || null,
+        createdBy: c.created_by,
+        createdAt: c.created_at,
+        updatedAt: c.updated_at,
+        members: mRows.map((m) => ({
+          userId: m.user_id,
+          email: m.email || "",
+          displayName: m.display_name || "PlayMe User",
+          username: m.username || "user",
+          avatarUrl: m.avatar_url || null,
+          role: m.role || "member",
+        })),
+      });
+
+      const msgRows = this.db
+        .prepare(`
+          SELECT * FROM messages
+          WHERE chat_id = ?
+          ORDER BY created_at DESC
+          LIMIT 300
+        `)
+        .all(c.id) as any[];
+
+      messagesByChat[c.id] = msgRows.reverse().map((r) => ({
+        id: r.id,
+        chatId: r.chat_id,
+        senderId: r.sender_id,
+        type: r.type,
+        text: r.text,
+        payloadJson: r.payload_json,
+        replyToId: r.reply_to_id,
+        deliveredToJson: r.delivered_to_json || "[]",
+        readByJson: r.read_by_json || "[]",
+        reactionsJson: r.reactions_json || "[]",
+        createdAt: r.created_at,
+      }));
+    }
+
+    return { friends, chats, messagesByChat };
+  }
+
+  public restoreUserBackup(userId: string, backup: any): { restoredFriends: number; restoredChats: number; restoredMessages: number } {
+    let restoredFriends = 0;
+    let restoredChats = 0;
+    let restoredMessages = 0;
+    if (!backup || typeof backup !== "object") {
+      return { restoredFriends, restoredChats, restoredMessages };
+    }
+
+    const ensureStubProfile = (p: any) => {
+      if (!p?.userId) return;
+      const existing = this.db.prepare("SELECT user_id FROM social_profiles WHERE user_id = ?").get(p.userId);
+      if (existing) return;
+      const now = new Date().toISOString();
+      const baseName = String(p.displayName || "PlayMe User").trim();
+      const baseUser = String(p.username || baseName.toLowerCase().replace(/[^a-z0-9_]/g, "") || `user_${String(p.userId).slice(0, 6)}`);
+      try {
+        this.db.prepare(`
+          INSERT OR IGNORE INTO social_profiles (
+            user_id, email, display_name, username, avatar_url, avatar_color, bio, phone_raw, phone_norm, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, '', '', '', ?, ?)
+        `).run(
+          String(p.userId),
+          String(p.email || "").toLowerCase(),
+          baseName,
+          baseUser,
+          p.avatarUrl || null,
+          pickAvatarColor(String(p.userId)),
+          now,
+          now
+        );
+      } catch {
+        // Ignore username collisions gracefully
+      }
+    };
+
+    const friends = Array.isArray(backup.friends) ? backup.friends : [];
+    for (const f of friends) {
+      if (!f?.userId || f.userId === userId) continue;
+      ensureStubProfile(f);
+      const res = this.autoAddFriend(userId, String(f.userId));
+      if (res.newlyAdded) restoredFriends++;
+    }
+
+    const chats = Array.isArray(backup.chats) ? backup.chats : [];
+    for (const c of chats) {
+      if (!c?.id || (c.type !== "dm" && c.type !== "group")) continue;
+      const now = new Date().toISOString();
+      const info = this.db.prepare(`
+        INSERT OR IGNORE INTO chats (id, type, name, avatar_url, created_by, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        String(c.id),
+        c.type,
+        c.name || null,
+        c.avatarUrl || null,
+        String(c.createdBy || userId),
+        c.createdAt || now,
+        c.updatedAt || now
+      );
+      if (info.changes > 0) restoredChats++;
+
+      const members = Array.isArray(c.members) ? c.members : [];
+      let includesMe = false;
+      for (const m of members) {
+        if (!m?.userId) continue;
+        if (m.userId === userId) includesMe = true;
+        ensureStubProfile(m);
+        this.db.prepare(`
+          INSERT OR IGNORE INTO chat_members (chat_id, user_id, role, joined_at, last_read_at, pinned, muted)
+          VALUES (?, ?, ?, ?, ?, 0, 0)
+        `).run(String(c.id), String(m.userId), String(m.role || "member"), c.createdAt || now, c.updatedAt || now);
+      }
+      if (!includesMe) {
+        this.db.prepare(`
+          INSERT OR IGNORE INTO chat_members (chat_id, user_id, role, joined_at, last_read_at, pinned, muted)
+          VALUES (?, ?, 'member', ?, ?, 0, 0)
+        `).run(String(c.id), userId, c.createdAt || now, c.updatedAt || now);
+      }
+    }
+
+    const messagesByChat = backup.messagesByChat && typeof backup.messagesByChat === "object" ? backup.messagesByChat : {};
+    for (const chatId of Object.keys(messagesByChat)) {
+      const msgs = Array.isArray(messagesByChat[chatId]) ? messagesByChat[chatId] : [];
+      for (const m of msgs) {
+        if (!m?.id || !m?.senderId) continue;
+        const info = this.db.prepare(`
+          INSERT OR IGNORE INTO messages (
+            id, chat_id, sender_id, type, text, payload_json, reply_to_id,
+            delivered_to_json, read_by_json, reactions_json, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          String(m.id),
+          String(chatId),
+          String(m.senderId),
+          String(m.type || "text"),
+          m.text ?? null,
+          m.payloadJson ?? null,
+          m.replyToId || null,
+          m.deliveredToJson || "[]",
+          m.readByJson || "[]",
+          m.reactionsJson || "[]",
+          m.createdAt || new Date().toISOString()
+        );
+        if (info.changes > 0) restoredMessages++;
+      }
+    }
+
+    return { restoredFriends, restoredChats, restoredMessages };
   }
 }
 

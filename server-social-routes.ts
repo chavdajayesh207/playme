@@ -324,12 +324,54 @@ export function registerSocialRoutes(
     res.json({ users });
   });
 
-  // Device contacts match (called ONLY after user grants permission in UI)
+  // Device contacts match (auto-adds matched registered PlayMe users when autoAdd=true)
   app.post("/api/social/contacts/match", authenticateToken, ensureProfile, (req: any, res: Response) => {
     socialDb.syncAllUsers(userDb.getAllUsers());
     const contacts = Array.isArray(req.body?.contacts) ? req.body.contacts : [];
+    const autoAdd = Boolean(req.body?.autoAdd);
     const result = socialDb.matchContacts(contacts, req.user.id, getOnlineSet());
-    res.json(result);
+    let autoAddedCount = 0;
+    if (autoAdd && Array.isArray(result.matched)) {
+      const myProfile = socialDb.getProfile(req.user.id, getOnlineSet(), true);
+      for (const m of result.matched) {
+        if (m.friendshipStatus !== "accepted" && m.friendshipStatus !== "blocked") {
+          const added = socialDb.autoAddFriend(req.user.id, m.user.id);
+          if (added.newlyAdded) {
+            autoAddedCount++;
+            m.friendshipStatus = "accepted";
+            emitToUser(m.user.id, "friend_request_updated", { id: added.id, status: "accepted", user: myProfile });
+            emitToUser(req.user.id, "friend_request_updated", { id: added.id, status: "accepted", userId: m.user.id });
+          }
+        }
+      }
+    }
+    res.json({ ...result, autoAddedCount });
+  });
+
+  // Full Social Backup & Restore (survives server restarts & device switches)
+  app.get("/api/social/backup", authenticateToken, ensureProfile, (req: any, res: Response) => {
+    try {
+      const backup = socialDb.exportUserBackup(req.user.id);
+      res.json({
+        version: 1,
+        exportedAt: new Date().toISOString(),
+        userId: req.user.id,
+        ...backup,
+      });
+    } catch (err: any) {
+      console.error("[Social Backup GET] failed:", err);
+      res.status(500).json({ error: "Failed to export backup" });
+    }
+  });
+
+  app.post("/api/social/backup/restore", authenticateToken, ensureProfile, (req: any, res: Response) => {
+    try {
+      const stats = socialDb.restoreUserBackup(req.user.id, req.body);
+      res.json({ success: true, ...stats });
+    } catch (err: any) {
+      console.error("[Social Backup POST] failed:", err);
+      res.status(500).json({ error: "Failed to restore backup" });
+    }
   });
 
   app.post("/api/social/invites", authenticateToken, ensureProfile, (req: any, res: Response) => {

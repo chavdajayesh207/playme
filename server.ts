@@ -2262,7 +2262,7 @@ app.post("/api/auth/signup", async (req, res) => {
     userDb.addSession(user.id, buildSessionRecord(req, sessionId));
     
     // Generate JWT
-    const token = jwt.sign({ id: user.id, email: user.email, sessionId }, JWT_SECRET, { expiresIn: "7d" });
+    const token = jwt.sign({ id: user.id, email: user.email, sessionId }, JWT_SECRET, { expiresIn: "90d" });
     
     // Send welcome email using Nodemailer
     if (transporter) {
@@ -2320,7 +2320,7 @@ app.post("/api/auth/login", async (req, res) => {
     userDb.addSession(user.id, buildSessionRecord(req, sessionId));
 
     // Generate JWT
-    const token = jwt.sign({ id: user.id, email: user.email, sessionId }, JWT_SECRET, { expiresIn: "7d" });
+    const token = jwt.sign({ id: user.id, email: user.email, sessionId }, JWT_SECRET, { expiresIn: "90d" });
 
     res.json({
       token,
@@ -2362,6 +2362,19 @@ app.get("/api/auth/me", authenticateToken, (req: any, res) => {
     });
   } catch (err: any) {
     res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+// 3b. POST /api/auth/refresh (keep active mobile/desktop sessions signed in seamlessly)
+app.post("/api/auth/refresh", authenticateToken, (req: any, res) => {
+  try {
+    const user = userDb.findById(req.user.id);
+    if (!user) return res.status(404).json({ error: "User not found" });
+    const sessionId = req.user.sessionId || crypto.randomUUID();
+    const token = jwt.sign({ id: user.id, email: user.email, sessionId }, JWT_SECRET, { expiresIn: "90d" });
+    res.json({ token });
+  } catch {
+    res.status(500).json({ error: "Could not refresh session" });
   }
 });
 
@@ -2741,7 +2754,7 @@ app.post("/api/auth/google-signin", async (req, res) => {
     const sessionId = crypto.randomUUID();
     userDb.addSession(user.id, buildSessionRecord(req, sessionId));
 
-    const token = jwt.sign({ id: user.id, email: user.email, sessionId }, JWT_SECRET, { expiresIn: "7d" });
+    const token = jwt.sign({ id: user.id, email: user.email, sessionId }, JWT_SECRET, { expiresIn: "90d" });
     res.json({
       token,
       user: {
